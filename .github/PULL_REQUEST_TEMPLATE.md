@@ -69,3 +69,14 @@ cd apps/api && test -z "$(gofmt -l .)"
 - [ ] 신규 외부 서비스/API/지도/번역/스토리지 비용이 있으면 변경 요약에 명시했습니다.
 
 </details>
+
+## 사용자 대면 UI 변경 (해당 시 필수)
+
+- 화면/상태 및 사용자 과업:
+- 설계 근거 및 적용 패턴: [참고자료](../docs/design/DESIGN_REFERENCES.md), [화면 계약](../docs/design/SCREEN_CONTRACTS.md)
+- 실제 변경 전/후 캡처 링크 (SHA·기기/뷰포트·fixture):
+- 정상/실패/복구·접근성·반응형 검증 결과 및 미검증 사유:
+- 독립 검토: NOT_REVIEWED / CHANGES_REQUIRED / READY_FOR_OWNER_REVIEW
+- 남은 결함/위험 및 다음 조치:
+
+UI 변경이 없으면 N/A와 근거를 기록합니다. [UI 품질 기준](../docs/design/QUALITY_GATE.md)을 따릅니다. 자동 테스트나 캡처 성공은 디자인·배포 승인이 아닙니다. 실제 개인정보·토큰·비밀정보 없는 증거만 첨부합니다.
