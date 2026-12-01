@@ -95,12 +95,10 @@ export function MapTab({
         ? "첫 목적지"
         : "다음 목적지"
       : "선택한 정류장";
+  // The route panel and marker describe the same stop. A saved-place
+  // selection may refer to a stop on a different day.
   const selectedMapPlaceID =
-    (subTab === "timeline"
-      ? timelineItems.some(({ place }) => place.id === selectedPlaceID)
-        ? selectedPlaceID
-        : selectedRouteItem?.place.id
-      : selectedPlaceID || places[0]?.id) || "";
+    subTab === "timeline" ? selectedRouteItem?.place.id ?? "" : selectedPlaceID || places[0]?.id || "";
 
   const openSchedule = () => {
     setScheduleView("itinerary");

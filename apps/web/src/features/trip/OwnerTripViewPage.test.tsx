@@ -13,6 +13,12 @@ vi.mock("../../shared/date", async (importOriginal) => ({
   getTodayDateString: () => "2026-08-01",
 }));
 
+vi.mock("../../shared/components/TravelMap", () => ({
+  TravelMap: ({ selectedPlaceID }: { selectedPlaceID: string }) => (
+    <output aria-label="선택된 지도 핀">{selectedPlaceID}</output>
+  ),
+}));
+
 function createManageResult(
   overrides: Partial<ReturnType<typeof useTripManageController>> = {},
 ): ReturnType<typeof useTripManageController> {
@@ -183,4 +189,49 @@ describe("OwnerTripViewPage management flow", () => {
     expect(screen.queryByText("선택일 관광지")).not.toBeInTheDocument();
   });
 
+  it("여러 날 방문하는 장소가 있어도 선택한 정류장과 지도 핀을 함께 바꾼다", async () => {
+    vi.mocked(useTripManageController).mockReturnValue(createManageResult({
+      selectedOwnerTrip: {
+        id: "trip-1",
+        title: "상하이 여행",
+        startDate: "2026-08-01",
+        endDate: "2026-08-02",
+        travelers: ["나"],
+        destinationCountry: "CN",
+      },
+      ownerPlaces: [
+        { id: "hotel", name: "호텔", category: "hotel" },
+        { id: "museum", name: "박물관", category: "sightseeing" },
+      ],
+      ownerSchedules: [
+        { id: "day-1-hotel", placeId: "hotel", date: "2026-08-01", time: "10:00", type: "hotel", title: "첫날 호텔" },
+        { id: "day-2-museum", placeId: "museum", date: "2026-08-02", time: "10:00", type: "sightseeing", title: "박물관 관람" },
+        { id: "day-2-hotel", placeId: "hotel", date: "2026-08-02", time: "20:00", type: "hotel", title: "둘째 날 호텔" },
+      ],
+    }));
+    const user = userEvent.setup();
+    render(<OwnerTripViewPage tripId="trip-1" />);
+
+    await user.click(screen.getByRole("button", { name: /^지도$/ }));
+    await user.click(screen.getByRole("button", { name: /10:00.*호텔/ }));
+    expect(screen.getByLabelText("선택된 지도 핀")).toHaveTextContent("hotel");
+
+    await user.click(screen.getByRole("button", { name: /^일정$/ }));
+    await user.click(screen.getByRole("button", { name: "8/2(일)" }));
+    await user.click(screen.getByRole("button", { name: /^지도$/ }));
+    expect(screen.getByRole("heading", { name: "박물관" })).toBeVisible();
+    expect(screen.getByLabelText("선택된 지도 핀")).toHaveTextContent("museum");
+
+    await user.click(screen.getByRole("button", { name: /20:00.*호텔/ }));
+    expect(screen.getByRole("heading", { name: "호텔" })).toBeVisible();
+    expect(screen.getByLabelText("선택된 지도 핀")).toHaveTextContent("hotel");
+
+    await user.click(screen.getByRole("button", { name: /^일정$/ }));
+    expect(screen.getByRole("button", { name: "8/2(일)" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: /^오늘$/ }));
+    await user.click(screen.getByRole("button", { name: /^지도$/ }));
+    expect(screen.getByRole("heading", { name: "오늘 동선" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "호텔" })).toBeVisible();
+    expect(screen.getByLabelText("선택된 지도 핀")).toHaveTextContent("hotel");
+  });
 });
