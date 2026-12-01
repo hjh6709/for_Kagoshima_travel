@@ -27,6 +27,8 @@ jobs:
     defaults:
       run:
         working-directory: apps/web
+    env:
+      UI_EVIDENCE_PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -37,8 +39,6 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Capture actual local app screens
-        env:
-          UI_EVIDENCE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: npm run test:e2e -- --config=playwright.evidence.config.ts
       - name: Verify all capture pairs
         run: node e2e/visual/verify-evidence.mjs

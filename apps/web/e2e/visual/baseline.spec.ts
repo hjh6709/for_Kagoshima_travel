@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
@@ -9,14 +10,14 @@ async function capture(page: Page, testInfo: TestInfo, name: string) {
   await page.evaluate(async () => { await document.fonts.ready; });
   const pwaNotice = page.locator(".toast-viewport");
   const pwaNoticeVisible = await pwaNotice.isVisible();
-  await page.screenshot({
+  const png = await page.screenshot({
     path: testInfo.outputPath(name + ".png"),
     animations: "disabled",
     caret: "hide",
   });
   const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const dirty = execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim() !== "";
-  await writeFile(testInfo.outputPath(name + ".json"), JSON.stringify({
+  const metadata = JSON.stringify({
     revision,
     workingTreeDirty: dirty,
     candidateHead: process.env.UI_EVIDENCE_PR_HEAD || null,
@@ -34,7 +35,13 @@ async function capture(page: Page, testInfo: TestInfo, name: string) {
     screenshot: name + ".png",
     serviceWorkers: "block",
     pwaNoticeVisible,
-  }, null, 2) + "\n");
+  }, null, 2) + "\n";
+  await writeFile(testInfo.outputPath(name + ".json"), metadata);
+  const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
+  await writeFile(testInfo.outputPath(name + ".sha256"), JSON.stringify({
+    screenshot: sha256(png),
+    metadata: sha256(metadata),
+  }) + "\n");
   // Preserve actual evidence even if a post-capture check fails.
   expect(await pwaNotice.isVisible(), "PWA notice changed during capture").toBe(pwaNoticeVisible);
   await expectNoHorizontalOverflow(page);
