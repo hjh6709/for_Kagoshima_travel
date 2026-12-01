@@ -27,14 +27,32 @@ CREATE INDEX IF NOT EXISTS flights_trip_id_departure_date_sort_order_idx
 
 DO $$
 BEGIN
+    IF to_regclass(format('%I.schedules', current_schema())) IS NULL THEN
+        RETURN;
+    END IF;
+
+    -- Serialize the column check and rename with any concurrent API startup.
+    LOCK TABLE schedules IN ACCESS EXCLUSIVE MODE;
+
     IF EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = 'schedules' AND column_name = 'parent_memo'
-    ) AND NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = current_schema() AND table_name = 'schedules' AND column_name = 'guide_memo'
     ) THEN
-        ALTER TABLE schedules RENAME COLUMN parent_memo TO guide_memo;
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'schedules' AND column_name = 'guide_memo'
+        ) THEN
+            UPDATE schedules
+            SET guide_memo = parent_memo
+            WHERE (guide_memo IS NULL OR guide_memo = '')
+              AND parent_memo IS NOT NULL AND parent_memo <> '';
+
+            -- Preserve legacy values, including conflicts, without reapplying
+            -- them if the user clears the guide memo after this migration.
+            ALTER TABLE schedules RENAME COLUMN parent_memo TO parent_memo_legacy;
+        ELSE
+            ALTER TABLE schedules RENAME COLUMN parent_memo TO guide_memo;
+        END IF;
     END IF;
 END
 $$;

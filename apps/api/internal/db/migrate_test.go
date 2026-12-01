@@ -346,3 +346,68 @@ func TestRunMigrationsReconcilesLegacyFlightsAndGuideMemo(t *testing.T) {
 		t.Fatalf("insert into migrated flights table: %v", err)
 	}
 }
+
+func TestRunMigrationsPreservesMixedGuideMemos(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	pool, err := NewPool(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	schema := pgx.Identifier{fmt.Sprintf("mixed_memos_%d", time.Now().UnixNano())}.Sanitize()
+	for _, stmt := range []string{
+		"CREATE SCHEMA " + schema,
+		"SET LOCAL search_path TO " + schema,
+		"CREATE TABLE trips (id UUID PRIMARY KEY)",
+		"CREATE TABLE places (id UUID PRIMARY KEY)",
+		"CREATE TABLE schedules (id TEXT PRIMARY KEY, trip_id UUID, parent_memo TEXT, guide_memo TEXT)",
+		`INSERT INTO schedules (id, parent_memo, guide_memo) VALUES
+			('null-guide', 'legacy note', NULL), ('empty-guide', 'old note', ''),
+			('guide-only', NULL, 'current note'), ('same', 'equal note', 'equal note'),
+			('conflict', 'original note', 'edited note'), ('empty', NULL, NULL)`,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RunMigrations(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+
+	var guide string
+	if err := tx.QueryRow(ctx, "SELECT COALESCE(guide_memo, '') FROM schedules WHERE id = 'null-guide'").Scan(&guide); err != nil || guide != "legacy note" {
+		t.Fatalf("legacy-only guide memo = %q, err = %v", guide, err)
+	}
+	check := func(id, wantGuide, wantArchived string) {
+		t.Helper()
+		var guide, archived string
+		err := tx.QueryRow(ctx, `SELECT COALESCE(guide_memo, ''), COALESCE(parent_memo_legacy, '') FROM schedules WHERE id = $1`, id).Scan(&guide, &archived)
+		if err != nil || guide != wantGuide || archived != wantArchived {
+			t.Errorf("%s: guide=%q legacy=%q err=%v, want %q and %q", id, guide, archived, err, wantGuide, wantArchived)
+		}
+	}
+	check("null-guide", "legacy note", "legacy note")
+	check("empty-guide", "old note", "old note")
+	check("guide-only", "current note", "")
+	check("same", "equal note", "equal note")
+	check("conflict", "edited note", "original note")
+	check("empty", "", "")
+
+	if _, err := tx.Exec(ctx, "UPDATE schedules SET guide_memo = '' WHERE id = 'null-guide'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunMigrations(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	check("null-guide", "", "legacy note")
+	check("conflict", "edited note", "original note")
+}
