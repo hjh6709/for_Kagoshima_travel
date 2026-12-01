@@ -4,10 +4,11 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { expectNoHorizontalOverflow } from "../fixtures/assertions";
 
 const FIXED_TIME = "2026-11-01T03:00:00Z";
-const LOCAL_ORIGIN = "http://localhost:5173";
 
 async function capture(page: Page, testInfo: TestInfo, name: string) {
   await page.evaluate(async () => { await document.fonts.ready; });
+  const pwaNotice = page.locator(".toast-viewport");
+  const pwaNoticeVisible = await pwaNotice.isVisible();
   await page.screenshot({
     path: testInfo.outputPath(name + ".png"),
     animations: "disabled",
@@ -31,18 +32,22 @@ async function capture(page: Page, testInfo: TestInfo, name: string) {
     fixture: "existing-public-demo-no-bookings",
     reducedMotion: true,
     screenshot: name + ".png",
-    pwaNoticeVisible: await page.locator(".toast-viewport").isVisible(),
+    serviceWorkers: "block",
+    pwaNoticeVisible,
   }, null, 2) + "\n");
-  // Preserve actual evidence even if the subsequent layout check fails.
+  // Preserve actual evidence even if a post-capture check fails.
+  expect(await pwaNotice.isVisible(), "PWA notice changed during capture").toBe(pwaNoticeVisible);
   await expectNoHorizontalOverflow(page);
 }
 
-test("public entry and representative sample-trip states", async ({ page, context }, testInfo) => {
+test("public entry and representative sample-trip states", async ({ page, context, baseURL }, testInfo) => {
   const unexpectedOrigins = new Set<string>();
-  // Service worker requests are not intercepted; the sample flow does not open a live map.
+  if (!baseURL) throw new Error("UI evidence requires a local baseURL");
+  const localOrigin = new URL(baseURL).origin;
+  // The evidence context blocks service workers so routing covers page requests.
   await context.route("**/*", async (route) => {
     const origin = new URL(route.request().url()).origin;
-    if (origin === LOCAL_ORIGIN) {
+    if (origin === localOrigin) {
       await route.continue();
     } else {
       unexpectedOrigins.add(origin);
@@ -73,5 +78,6 @@ test("public entry and representative sample-trip states", async ({ page, contex
   await expect(page.getByText("등록된 항공편이 없습니다", { exact: true })).toBeVisible();
   await capture(page, testInfo, "04-flight-empty");
 
+  expect(context.serviceWorkers(), "Evidence must run without service workers").toHaveLength(0);
   expect([...unexpectedOrigins], "Unexpected external page-request origins").toEqual([]);
 });

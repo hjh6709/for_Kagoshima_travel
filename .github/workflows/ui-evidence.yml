@@ -40,11 +40,13 @@ jobs:
         env:
           UI_EVIDENCE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: npm run test:e2e -- --config=playwright.evidence.config.ts
+      - name: Verify all capture pairs
+        run: node e2e/visual/verify-evidence.mjs
       - name: Upload screenshots and revision metadata
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ui-evidence
-          path: apps/web/test-results/ui-evidence/**/*
+          path: apps/web/ui-evidence-results/**/*
           retention-days: 7
           if-no-files-found: warn

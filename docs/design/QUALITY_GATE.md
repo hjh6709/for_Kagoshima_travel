@@ -19,7 +19,7 @@ Hard stops: data loss/duplicate creation, private-data leak, blocked core task o
 ## Evidence workflow
 1. Establish exact base/head, screen/state, device/viewport, synthetic fixture and limitations. Use comparable data, clock, fonts and locale.
 2. Capture actual before/after screens for affected tasks and relevant failure states. Record interactions, keyboard/touch, responsive and accessibility outcomes; not AI mockups. Reuse unchanged applicable evidence.
-3. Independent reviewer checks actual appearance and behavior, documents issues/severity/evidence and disposition. Report NOT_REVIEWED, CHANGES_REQUIRED or READY_FOR_OWNER_REVIEW. Owner decides release; self-review and green CI are not approval.
+3. Independent reviewer checks actual appearance and behavior, records the reviewer, reviewed HEAD SHA, issues, supporting evidence and disposition in the PR. Repeat the review if the reviewed evidence changes. Report NOT_REVIEWED, CHANGES_REQUIRED or READY_FOR_OWNER_REVIEW. Owner decides release; self-review and green CI are not approval.
 4. After approval, stable screens may become visual regression baselines using Playwright toHaveScreenshot. Never approve the first golden automatically or update to silence a diff. Freeze environment and document any mask. Pixel diff tests consistency, not aesthetic quality.
 5. Only synthetic/redacted data, no real private travel, contacts, credentials, token or private library uploads in evidence. Keep captures as limited-retention artifacts rather than binary Git history.
 
@@ -29,9 +29,9 @@ From apps/web:
 - npx playwright install chromium
 - npm run test:e2e -- --config=playwright.evidence.config.ts
 
-The separate config builds the real app and starts local Vite preview, with API URL pointing to local unused port and empty map credentials. The initial flow captures start → sample Today → Schedule → empty Flight at Chromium 375x812 and 1280x900, fixed date and locale. It asserts headings/selection, empty state, existing overflow contract and no unexpected external page-request origins. Service-worker-managed requests are not intercepted by the route guard; the sample flow does not open a live map. No production access or user account required.
+The separate config builds the real app into its own output directory and starts local Vite preview, on a dedicated loopback port, with the API URL pointing to a different loopback origin and empty map credentials. The initial flow captures start → sample Today → Schedule → empty Flight at Chromium 375x812 and 1280x900, fixed date and locale. It asserts headings/selection, empty state, existing overflow contract and no unexpected external page-request origins. The capture browser blocks service workers so the request guard can enforce the preview origin. PWA registration, offline behavior and live maps require their own checks. No production access or user account required.
 
-Captures and metadata are in ignored test-results/ui-evidence. PR-only/manual ui-evidence workflow uploads artifacts even if a test fails (if available). Screenshots are unreviewed evidence, not goldens. PWA notices are captured rather than hidden; their visibility is recorded. Chromium viewport emulation is not a physical phone/Safari test.
+Captures and metadata are in ignored ui-evidence-results, outside the ordinary E2E output directory. PR-only/manual ui-evidence workflow uploads artifacts even if a test fails (if available). Screenshots are unreviewed evidence, not goldens. Notices are left visible and their visibility is checked on both sides of the screenshot. The workflow verifies all eight PNG/JSON pairs after a successful run. Chromium viewport emulation is not a physical phone/Safari test.
 
 Initial scope is intentionally small; the ordinary E2E projects are unchanged. Later approved work can add auth/first-place/edit, map selection, share, offline, permissions and real devices using existing evidence before creating new tests.
 
