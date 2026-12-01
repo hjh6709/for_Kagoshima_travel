@@ -26,12 +26,25 @@ CREATE INDEX IF NOT EXISTS flights_trip_id_departure_date_sort_order_idx
     ON flights (trip_id, departure_date, sort_order);
 
 DO $$
+DECLARE
+    schedules_table regclass := to_regclass(format('%I.schedules', current_schema()));
 BEGIN
-    IF to_regclass(format('%I.schedules', current_schema())) IS NULL THEN
+    IF schedules_table IS NULL THEN
         RETURN;
     END IF;
 
-    -- Serialize the column check and rename with any concurrent API startup.
+    -- An up-to-date schema does not need a write lock on startup.
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = schedules_table AND attname = 'guide_memo' AND NOT attisdropped
+    ) AND NOT EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = schedules_table AND attname = 'parent_memo' AND NOT attisdropped
+    ) THEN
+        RETURN;
+    END IF;
+
+    -- Serialize changes and check the columns again under the lock.
     LOCK TABLE schedules IN ACCESS EXCLUSIVE MODE;
 
     IF EXISTS (
@@ -53,9 +66,8 @@ BEGIN
         ELSE
             ALTER TABLE schedules RENAME COLUMN parent_memo TO guide_memo;
         END IF;
+    ELSE
+        ALTER TABLE schedules ADD COLUMN IF NOT EXISTS guide_memo TEXT;
     END IF;
 END
 $$;
-
-ALTER TABLE IF EXISTS schedules
-    ADD COLUMN IF NOT EXISTS guide_memo TEXT;
