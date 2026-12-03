@@ -14,5 +14,5 @@
     // playwright.config.ts는 Node에서 실행되므로 process가 필요하다.
     "types": ["node"]
   },
-  "include": ["e2e", "playwright.config.ts"]
+  "include": ["e2e", "playwright.config.ts", "playwright.evidence.config.ts"]
 }

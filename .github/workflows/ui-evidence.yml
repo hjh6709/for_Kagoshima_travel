@@ -1,0 +1,52 @@
+name: ui evidence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/web/**'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'DESIGN.md'
+      - 'docs/design/**'
+      - '.github/workflows/ui-evidence.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-evidence-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    name: representative UI evidence (not visual approval)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/web
+    env:
+      UI_EVIDENCE_PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Capture actual local app screens
+        run: npm run test:e2e -- --config=playwright.evidence.config.ts
+      - name: Verify all capture pairs
+        run: node e2e/visual/verify-evidence.mjs
+      - name: Upload screenshots and revision metadata
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-evidence
+          path: apps/web/ui-evidence-results/**/*
+          retention-days: 7
+          if-no-files-found: warn
