@@ -3,7 +3,8 @@
   position: fixed;
   left: 50%;
   z-index: 2000;
-  width: min(100%, 430px);
+  /* 앱 프레임보다 넓어지지 않는다(데스크톱 폰 프레임 밖으로 넘치지 않게). */
+  width: min(100%, var(--app-frame-width, 430px));
   padding: 0 12px;
   pointer-events: none;
   transform: translateX(-50%);
@@ -14,7 +15,13 @@
 }
 
 .toast-viewport-bottom {
-  bottom: calc(12px + env(safe-area-inset-bottom));
+  /* 하단 탭처럼 바닥에 붙은 내비게이션이 있으면 그 위에 띄운다.
+     --notice-bottom-offset은 내비게이션이 직접 측정해 알린다(shared/noticeLayout.ts).
+     없으면 기존처럼 safe area 위 12px. */
+  bottom: max(
+    calc(12px + env(safe-area-inset-bottom)),
+    calc(var(--notice-bottom-offset, 0px) + 8px)
+  );
 }
 
 .toast-card {

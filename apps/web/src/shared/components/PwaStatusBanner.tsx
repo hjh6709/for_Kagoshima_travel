@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { subscribeBlockingSurface } from "../noticeLayout";
 import { applyPwaUpdate, subscribePwaStatus, type PwaStatus } from "../pwaStatus";
 import { ToastNotification, type ToastMessage } from "./ToastNotification";
 
@@ -10,6 +11,16 @@ type StatusNotice = {
 };
 
 const OFFLINE_CONFIRMATION_DELAY_MS = 2000;
+
+/**
+ * 급하지 않은 알림: 성공 안내이고, 행동 버튼이 없고, 스스로 사라진다.
+ * (오프라인 준비 완료, 연결 복구) 모달이나 다른 알림이 떠 있으면 보류했다가
+ * 그 표면이 사라진 뒤 처음부터 다시 보여 준다. 업데이트·오류·오프라인 경고는
+ * 지금처럼 바로 보여 준다.
+ */
+export function isDeferrableNotice(notice: StatusNotice) {
+  return notice.toast.type === "success" && !notice.actionLabel && notice.duration > 0;
+}
 
 const NETWORK_OFFLINE_NOTICE: StatusNotice = {
   toast: {
@@ -62,15 +73,51 @@ export function PwaStatusBanner() {
   const [notice, setNotice] = useState<StatusNotice | null>(() =>
     navigator.onLine ? null : NETWORK_OFFLINE_NOTICE,
   );
+  // 가리는 표면이 있는 동안 보류한 급하지 않은 알림. 가장 최근 것 하나만 유지한다.
+  const [deferred, setDeferred] = useState<StatusNotice | null>(null);
+  const [surface, setSurface] = useState({ blocked: false, modal: false });
+  const blockedRef = useRef(false);
   const offlineTimer = useRef<number | null>(null);
   const hasConfirmedOffline = useRef(!navigator.onLine);
+
+  // 새 알림은 이전 알림을 대체한다(기존 동작). 급하지 않은 알림만 가려질 상황에서 보류한다.
+  const present = useCallback((next: StatusNotice) => {
+    if (isDeferrableNotice(next) && blockedRef.current) {
+      setDeferred(next);
+      return;
+    }
+    setDeferred(null);
+    setNotice(next);
+  }, []);
+
+  useEffect(() => {
+    return subscribeBlockingSurface((state) => {
+      blockedRef.current = state.blocked;
+      setSurface(state);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (surface.blocked) {
+      // 보이던 급하지 않은 알림은 표면이 사라질 때까지 멈췄다가 다시 처음부터 보여 준다.
+      if (notice && isDeferrableNotice(notice)) {
+        setDeferred(notice);
+        setNotice(null);
+      }
+      return;
+    }
+    if (deferred) {
+      setNotice(deferred);
+      setDeferred(null);
+    }
+  }, [surface.blocked, deferred, notice]);
 
   useEffect(() => {
     return subscribePwaStatus((status) => {
       if (!navigator.onLine && status === "offline-ready") return;
-      setNotice(noticeForPwaStatus(status));
+      present(noticeForPwaStatus(status));
     });
-  }, []);
+  }, [present]);
 
   useEffect(() => {
     const handleOffline = () => {
@@ -81,7 +128,7 @@ export function PwaStatusBanner() {
         if (navigator.onLine) return;
 
         hasConfirmedOffline.current = true;
-        setNotice(NETWORK_OFFLINE_NOTICE);
+        present(NETWORK_OFFLINE_NOTICE);
       }, OFFLINE_CONFIRMATION_DELAY_MS);
     };
 
@@ -93,7 +140,7 @@ export function PwaStatusBanner() {
 
       if (!hasConfirmedOffline.current) return;
       hasConfirmedOffline.current = false;
-      setNotice({
+      present({
         toast: {
           id: `network-restored-${Date.now()}`,
           type: "success",
@@ -113,7 +160,7 @@ export function PwaStatusBanner() {
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
     };
-  }, []);
+  }, [present]);
 
   const closeNotice = useCallback(() => setNotice(null), []);
 
@@ -124,7 +171,10 @@ export function PwaStatusBanner() {
       actionLabel={notice?.actionLabel}
       onAction={notice?.onAction}
       onClose={closeNotice}
-      placement="bottom"
+      // 모달(Bottom Sheet 등)이 열려 있으면 바로 보여야 하는 알림은 위에 띄워
+      // 시트의 닫기·확정 버튼을 덮지 않는다.
+      placement={surface.modal ? "top" : "bottom"}
+      source="pwa"
     />
   );
 }

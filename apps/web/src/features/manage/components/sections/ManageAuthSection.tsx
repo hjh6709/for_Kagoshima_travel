@@ -199,7 +199,7 @@ export function ManageAuthSection({
         </div>
 
         <h1>{isRegister ? "첫 여행을 시작해 볼까요?" : "내 여행으로 돌아가기"}</h1>
-        <p className="muted">
+        <p className="auth-hero-subtitle">
           {isRegister
             ? "이메일을 인증하고 비밀번호를 설정하면 바로 여행을 만들 수 있습니다."
             : "로그인하면 저장한 여행과 일정을 이어서 관리할 수 있습니다."}

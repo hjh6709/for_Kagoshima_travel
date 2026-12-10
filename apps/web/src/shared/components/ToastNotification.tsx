@@ -17,6 +17,8 @@ type ToastNotificationProps = {
   actionLabel?: string;
   onAction?: () => void;
   placement?: "top" | "bottom";
+  /** 알림 출처 표식. 다른 알림이 이 알림을 "가리는 표면"으로 셀지 판단할 때 쓴다. */
+  source?: string;
 };
 
 const ICONS: Record<ToastType, ReactNode> = {
@@ -33,6 +35,7 @@ export function ToastNotification({
   actionLabel,
   onAction,
   placement = "top",
+  source,
 }: ToastNotificationProps) {
   useEffect(() => {
     if (!toast || duration <= 0) return;
@@ -46,7 +49,7 @@ export function ToastNotification({
   const isUrgent = toast.type === "error" || toast.type === "warning";
 
   return (
-    <div className={`toast-viewport toast-viewport-${placement}`}>
+    <div className={`toast-viewport toast-viewport-${placement}`} data-notice-source={source}>
       <div
         className={`toast-card toast-${toast.type}`}
         role={isUrgent ? "alert" : "status"}
