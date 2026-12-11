@@ -16,6 +16,7 @@ type ToastNotificationProps = {
   duration?: number;
   actionLabel?: string;
   onAction?: () => void;
+  actionDisabled?: boolean;
   /**
    * top: 화면 위에 떠서 일시적으로 알린다(사용자 동작의 결과).
    * inline: 화면 배치 안에 자리를 차지하는 줄. 아래 조작 영역을 가리지 않는다(앱 상태 안내).
@@ -36,6 +37,7 @@ export function ToastNotification({
   duration = 4000,
   actionLabel,
   onAction,
+  actionDisabled = false,
   placement = "top",
 }: ToastNotificationProps) {
   useEffect(() => {
@@ -61,7 +63,7 @@ export function ToastNotification({
           {toast.title && <h2>{toast.title}</h2>}
           <p>{toast.message}</p>
           {actionLabel && onAction && (
-            <button type="button" className="toast-action" onClick={onAction}>
+            <button type="button" className="toast-action" disabled={actionDisabled} onClick={onAction}>
               {actionLabel}
             </button>
           )}

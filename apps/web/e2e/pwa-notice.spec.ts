@@ -23,6 +23,7 @@ test.afterAll(async () => {
 
 test.afterEach(() => {
   harness.setWorkerRevision(0);
+  harness.setWorkerFailure(false);
 });
 
 type Box = { x: number; y: number; r: number; b: number; h: number };
@@ -47,6 +48,56 @@ async function openManage(page: Page, context: BrowserContext, path = "/manage")
 
 async function swReady(page: Page) {
   await page.evaluate(() => navigator.serviceWorker.ready);
+}
+
+/**
+ * 첫 방문 안내는 4.5초 뒤 사라지므로, 알림이 "계속 떠 있는" 상태에서 상호작용을 시험하려면
+ * 지속되는 오프라인 경고를 쓴다. 이 경고는 사용자가 닫기 전까지 남는다.
+ */
+async function showPersistentNotice(page: Page, context: BrowserContext) {
+  await swReady(page);
+  await expect(page.getByText(READY_TEXT, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "알림 닫기" }).click();
+  await context.setOffline(true);
+  await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toBeVisible({ timeout: 6000 });
+}
+
+async function openShareWithPersistentNotice(page: Page, context: BrowserContext, hash = "") {
+  await openShare(page, context, hash);
+  await showPersistentNotice(page, context);
+}
+
+/** 서비스 워커 대기 상태 평가가 실패하면(예: 페이지가 다시 로드됨) 그대로 예외를 던진다. 실패를 성공으로 바꾸지 않는다. */
+async function hasWaitingWorker(page: Page) {
+  return page.evaluate(async () => !!(await navigator.serviceWorker.ready).waiting);
+}
+
+async function publishWaitingWorker(page: Page, revision = 1) {
+  harness.setWorkerRevision(revision);
+  await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready;
+    await registration.update();
+  });
+  await expect.poll(() => hasWaitingWorker(page), { timeout: 8000 }).toBe(true);
+}
+
+async function focusMetrics(page: Page) {
+  return page.evaluate(() => {
+    const element = document.activeElement as HTMLElement;
+    const content = document.querySelector<HTMLElement>(".phone-frame > .content")!;
+    const box = element.getBoundingClientRect();
+    const view = content.getBoundingClientRect();
+    const visible = Math.max(0, Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top));
+    return {
+      label: (element.getAttribute("aria-label") ?? element.textContent ?? "").trim(),
+      height: box.height,
+      visible,
+      scrollTop: content.scrollTop,
+      contentHeight: view.height,
+      windowScroll: window.scrollY,
+      focusVisible: element.matches(":focus-visible"),
+    };
+  });
 }
 
 async function center(locator: Locator) {
@@ -168,7 +219,7 @@ test.describe("알림이 떠 있는 동안의 레이아웃과 조작", () => {
   });
 
   test("알림이 보이는 동안 하단 탭 5개를 실제 마우스와 터치로 누를 수 있다", async ({ page, context }) => {
-    await openShare(page, context);
+    await openShareWithPersistentNotice(page, context);
     await expect(card(page)).toBeVisible();
     const nav = page.getByRole("navigation", { name: "여행 메뉴" });
     for (const name of ["일정", "지도", "항공", "긴급", "오늘"]) {
@@ -183,7 +234,7 @@ test.describe("알림이 떠 있는 동안의 레이아웃과 조작", () => {
   });
 
   test("알림이 보이는 동안 오늘 화면의 본문 버튼을 실제 입력으로 누를 수 있다", async ({ page, context }) => {
-    await openShare(page, context);
+    await openShareWithPersistentNotice(page, context);
     await expect(card(page)).toBeVisible();
     const action = page.getByRole("button", { name: /준비물 전체 보기/ });
     await placeAtScrollportBottom(action);
@@ -196,10 +247,11 @@ test.describe("알림이 떠 있는 동안의 레이아웃과 조작", () => {
     await placeAtScrollportBottom(again);
     await touchTap(page, again);
     await expect.poll(() => new URL(page.url()).hash).toBe("#schedule-checklist");
+    await expect(card(page), "두 입력 방식을 시험하는 내내 알림이 떠 있었다").toBeVisible();
   });
 
   test("키보드로 포커스한 본문 버튼이 알림에 가려지지 않고 알림은 키보드로 닫을 수 있다", async ({ page, context }) => {
-    await openShare(page, context);
+    await openShareWithPersistentNotice(page, context);
     await expect(card(page)).toBeVisible();
 
     // 포커스하기 전에 이미 화면 맨 아래에 보이는 자리에 두어, 브라우저가 스크롤해 주지 않는 상황을 만든다.
@@ -229,6 +281,7 @@ test.describe("알림이 떠 있는 동안의 레이아웃과 조작", () => {
     expect(focused.outlineStyle).not.toBe("none");
     expect(focused.outlineWidth).toBeGreaterThanOrEqual(2);
 
+    await expect(card(page), "포커스를 옮겨 확인하는 동안 알림이 떠 있었다").toBeVisible();
     await tabUntil(page, (label) => label === "알림 닫기");
     await page.keyboard.press("Enter");
     await expect(card(page)).toBeHidden();
@@ -268,14 +321,17 @@ test.describe("모달과 알림", () => {
 
     const close = sheet.getByRole("button", { name: "닫기", exact: true });
     expect(await hitsItself(close)).toEqual([true, true, true]);
-    await sheet.locator(".date-range-calendar-cell:not(.empty)").nth(14).click();
+    // 고정 시계는 2026-12-10이므로 달력은 12월이다. 15일은 화요일이다.
+    const picked = sheet.locator('[aria-label="12월 15일(화)"]');
+    await picked.click();
+    await expect(picked).toHaveAttribute("aria-current", "date");
     const confirm = sheet.locator(".date-range-calendar-actions .primary-button");
     await expect(confirm).toBeEnabled();
     expect(await hitsItself(confirm)).toEqual([true, true, true]);
     const box = (await confirm.boundingBox())!;
     await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.9);
     await expect(sheet).toBeHidden();
-    await expect(page.locator(".date-range-trigger")).not.toHaveText("");
+    await expect(page.locator(".date-range-trigger"), "선택한 날짜가 실제로 반영된다").toContainText("12월 15일(화)");
 
     await expect(page.getByText(READY_TEXT, { exact: true }), "보류한 알림이 유실되지 않는다").toBeVisible();
   });
@@ -345,14 +401,7 @@ test.describe("모달과 알림", () => {
     await page.getByPlaceholder("예: 상하이 가족 여행").fill(draft);
     const sheet = await openDateSheet(page);
 
-    harness.setWorkerRevision(1);
-    await page.evaluate(async () => {
-      const registration = await navigator.serviceWorker.ready;
-      await registration.update();
-    });
-    await expect
-      .poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.ready).waiting), { timeout: 8000 })
-      .toBe(true);
+    await publishWaitingWorker(page);
     const urlBefore = page.url();
 
     await page.waitForTimeout(600);
@@ -373,13 +422,198 @@ test.describe("모달과 알림", () => {
     expect(page.url()).toBe(urlBefore);
     await expect(page.getByPlaceholder("예: 상하이 가족 여행")).toHaveValue(draft);
     await expect(action, "수동 업데이트는 사용자가 누르기 전까지 남아 있다").toBeVisible();
+  });
+});
 
+test.describe("상태 전환 중의 동작 (B1–B4)", () => {
+  test("B1: 이미 포커스한 본문 버튼은 알림이 나타나고 바뀌고 사라지는 동안 계속 보이며 포커스와 스크롤은 최소로만 움직인다", async ({ page, context }) => {
+    await openShare(page, context);
+    await swReady(page);
+    await expect(page.getByText(READY_TEXT, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "알림 닫기" }).click();
+    await expect(card(page)).toBeHidden();
+
+    // 알림이 나타나기 "전에" 이미 포커스를 받았고 스크롤포트 맨 아래에 온전히 보이는 상태를 만든다.
+    const action = page.getByRole("button", { name: /준비물 전체 보기/ });
+    await tabUntil(page, (label) => label.startsWith("준비물 전체 보기"));
+    await placeAtScrollportBottom(action);
+    const before = await focusMetrics(page);
+    expect(before.focusVisible).toBe(true);
+    expect(before.visible, "전제: 알림 전에는 온전히 보인다").toBeGreaterThanOrEqual(before.height - 0.5);
+    const focusedNode = await page.evaluateHandle(() => document.activeElement);
+
+    // 알림 등장: 본문이 줄어든다.
+    await context.setOffline(true);
+    await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toBeVisible({ timeout: 6000 });
+    const withOffline = await focusMetrics(page);
+    expect(await page.evaluate((node) => node === document.activeElement, focusedNode), "포커스는 같은 요소에 남는다").toBe(true);
+    expect(withOffline.visible, "알림 등장 뒤에도 포커스한 버튼이 온전히 보인다").toBeGreaterThanOrEqual(withOffline.height - 0.5);
+    expect(withOffline.contentHeight).toBeLessThan(before.contentHeight);
+    const shrink = before.contentHeight - withOffline.contentHeight;
+    expect(withOffline.scrollTop - before.scrollTop, "필요한 만큼만 스크롤한다").toBeLessThanOrEqual(shrink + 1);
+    expect(withOffline.windowScroll, "페이지 전체가 튀지 않는다").toBe(before.windowScroll);
+
+    // 알림 교체: 경고 → 복구 안내(높이가 달라질 수 있다).
+    await context.setOffline(false);
+    await expect(page.getByText(RESTORED_TEXT, { exact: true })).toBeVisible();
+    await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toHaveCount(0);
+    const withRestored = await focusMetrics(page);
+    expect(await page.evaluate((node) => node === document.activeElement, focusedNode)).toBe(true);
+    expect(withRestored.visible).toBeGreaterThanOrEqual(withRestored.height - 0.5);
+
+    // 알림 사라짐: 본문이 다시 커져도 포커스와 가시성이 유지된다.
+    await expect(card(page)).toBeHidden({ timeout: 6000 });
+    const afterDismiss = await focusMetrics(page);
+    expect(await page.evaluate((node) => node === document.activeElement, focusedNode)).toBe(true);
+    expect(afterDismiss.visible).toBeGreaterThanOrEqual(afterDismiss.height - 0.5);
+    expect(afterDismiss.contentHeight).toBeGreaterThan(withRestored.contentHeight);
+  });
+
+  test("B2: 상태를 보존해 숨긴 지도 탭의 시트는 활성 모달이 아니어서 다른 탭의 알림을 막지 않는다", async ({ page, context }) => {
+    test.skip(!FULL_SUITE_PROJECTS.has(test.info().project.name), "대표 뷰포트에서만 실행");
+    await openShare(page, context, "#map");
+    await swReady(page);
+    await expect(page.getByText(READY_TEXT, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "알림 닫기" }).click();
+
+    const trigger = page.getByRole("button", { name: "합성 장소 상세 보기" });
+    await trigger.click();
+    const details = page.getByRole("dialog", { name: "합성 장소 상세" });
+    await details.waitFor();
+    const nav = page.getByRole("navigation", { name: "여행 메뉴" });
+    const tab = (name: string) => nav.getByRole("button", { name, exact: true });
+
+    // hash 이동으로 시트를 연 채 일정 탭으로 간다. 시트는 DOM에 남지만 보이지 않는다.
+    await page.evaluate(() => (location.hash = "#schedule"));
+    await expect(tab("일정")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(
+      await page.locator('[aria-modal="true"]').evaluateAll((nodes) =>
+        nodes.map((node) => ({ rects: node.getClientRects().length, hiddenAncestor: !!node.closest("[hidden]") })),
+      ),
+      "전제: 숨은 시트가 DOM에 보존돼 있다",
+    ).toEqual([{ rects: 0, hiddenAncestor: true }]);
+
+    // 키보드를 건드리기 전에 먼저 확인한다: 활성 모달이 없으므로 오프라인 경고가 보여야 한다.
+    await context.setOffline(true);
+    await expect(page.getByText(OFFLINE_TEXT, { exact: true }), "활성 모달이 없으므로 경고가 보인다").toBeVisible({ timeout: 6000 });
+
+    // 숨은 시트는 키보드도 가로채지 않는다: Escape가 보이지 않는 시트를 닫아 버리면 안 된다.
+    await page.keyboard.press("Escape");
+
+    // 지도로 돌아가면 시트가 다시 활성이다: 포커스는 시트 안, 알림은 보류.
+    await tab("지도").click();
+    await expect(details).toBeVisible();
+    expect(await page.evaluate(() => !!document.activeElement?.closest("[aria-modal='true']"))).toBe(true);
+    await expect(card(page), "활성 모달이 열려 있는 동안에는 알림을 보류한다").toHaveCount(0);
+
+    // 다시 일정으로: 경고가 돌아온다. 여러 번 오가도 같은 규칙이다.
+    for (let i = 0; i < 2; i++) {
+      // 열린 시트의 배경막이 하단 탭을 덮으므로 hash 이동으로 떠난다(반례와 같은 경로).
+      await page.evaluate(() => (location.hash = "#schedule"));
+      await expect(tab("일정")).toHaveAttribute("aria-current", "page");
+      await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toBeVisible();
+      await tab("지도").click();
+      await expect(details).toBeVisible();
+      await expect(card(page)).toHaveCount(0);
+    }
+
+    // 시트를 닫으면(지도 탭이 활성일 때) 포커스는 연 곳으로 돌아가고 경고가 보인다.
+    await page.keyboard.press("Escape");
+    await expect(details).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toBeVisible();
+
+    // 지도를 다시 열어도(시트 없이) 경고는 그대로다.
+    await tab("일정").click();
+    await tab("지도").click();
+    await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toBeVisible();
+    await context.setOffline(false);
+  });
+
+  test("B3: 서비스 워커 등록 실패는 연결이 복구되어도 사라지지 않고 사용자가 닫을 때까지 남는다", async ({ page, context }) => {
+    test.skip(!FULL_SUITE_PROJECTS.has(test.info().project.name), "대표 뷰포트에서만 실행");
+    harness.setWorkerFailure(true);
+    await openShare(page, context);
+    const failure = page.getByText("오프라인 기능을 준비하지 못했습니다", { exact: true });
+    await expect(failure).toBeVisible({ timeout: 8000 });
+    await expect(page.getByText(READY_TEXT, { exact: true })).toHaveCount(0);
+
+    // 표시 시간이 지나도 남는다(이전에는 5초 뒤 사라졌다).
+    await page.waitForTimeout(5600);
+    await expect(failure).toBeVisible();
+
+    // 끊김 → 경고가 우선, 복구 → 경고가 사라지고 등록 실패가 남는다. 복구 안내가 실패를 지우지 않는다.
+    await context.setOffline(true);
+    await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toBeVisible({ timeout: 6000 });
+    await context.setOffline(false);
+    await expect(page.getByText(OFFLINE_TEXT, { exact: true })).toHaveCount(0);
+    await expect(failure, "연결 복구는 등록 실패를 해소하지 않는다").toBeVisible();
+    await expect(page.getByText(RESTORED_TEXT, { exact: true })).toHaveCount(0);
+
+    // 사용자가 닫으면 그때 보류되던 복구 안내가 보이고, 닫은 실패는 되살아나지 않는다.
+    await page.getByRole("button", { name: "알림 닫기" }).click();
+    await expect(failure).toHaveCount(0);
+    await expect(page.getByText(RESTORED_TEXT, { exact: true })).toBeVisible();
+    await expect(page.getByText(RESTORED_TEXT, { exact: true })).toBeHidden({ timeout: 6000 });
+    await expect(failure).toHaveCount(0);
+  });
+
+  test("B4: 저장하지 않은 입력이 있으면 수동 업데이트도 적용하지 않고, 입력을 되돌린 뒤에는 적용 증거가 생긴다", async ({ page, context }) => {
+    test.skip(!FULL_SUITE_PROJECTS.has(test.info().project.name), "대표 뷰포트에서만 실행");
+    let documentLoads = 0;
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) documentLoads += 1;
+    });
+    await openManage(page, context);
+    await swReady(page);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await page.getByRole("button", { name: "알림 닫기" }).click();
+
+    const title = page.getByPlaceholder("예: 상하이 가족 여행");
+    const draft = "저장하지 않은 합성 제목";
+    await title.fill(draft);
+    await publishWaitingWorker(page);
+    const action = page.getByRole("button", { name: UPDATE_ACTION });
+    await expect(action, "입력이 있어 자동 적용이 보류되고 안내가 남는다").toBeVisible();
+
+    // 수동 클릭도 같은 검사를 거친다: 적용되지 않고, 입력과 대기 워커와 문서가 그대로다.
+    const loadsBefore = documentLoads;
     await mouseClick(page, action);
-    await expect
-      .poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.ready).waiting).catch(() => false), {
-        timeout: 8000,
-      })
-      .toBe(false);
+    await expect(page.getByText(/저장하지 않은 입력이나 진행 중인 요청이 남아 있어/)).toBeVisible();
+    await page.waitForTimeout(1500);
+    expect(await hasWaitingWorker(page), "적용하지 않았으므로 대기 워커가 그대로다").toBe(true);
+    expect(documentLoads, "문서가 다시 로드되지 않았다").toBe(loadsBefore);
+    await expect(title).toHaveValue(draft);
+    await expect(action).toBeEnabled();
+
+    // 반복 클릭해도 같은 결과다.
+    await mouseClick(page, action);
+    await mouseClick(page, action);
+    await page.waitForTimeout(500);
+    expect(await hasWaitingWorker(page)).toBe(true);
+    await expect(title).toHaveValue(draft);
+
+    // 입력을 처음 상태로 되돌리면 안전하다. 적용 후 "대기 워커 제거 또는 문서 재로드"를 구분해 기록한다.
+    await title.fill("");
+    await mouseClick(page, action);
+    const outcome = await expect
+      .poll(
+        async () => {
+          if (documentLoads > loadsBefore) return "reloaded";
+          try {
+            return (await hasWaitingWorker(page)) ? "waiting" : "activated";
+          } catch (error) {
+            // 평가 도중 문서가 바뀐 경우에만 재로드로 본다. 그 밖의 오류는 그대로 실패시킨다.
+            if (documentLoads > loadsBefore) return "reloaded";
+            throw error;
+          }
+        },
+        { timeout: 8000 },
+      )
+      .not.toBe("waiting");
+    void outcome;
+    console.log(`B4_UPDATE_OUTCOME documentLoads=${documentLoads - loadsBefore}`);
   });
 });
 

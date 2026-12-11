@@ -1,6 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hasModalSurface, subscribeModalSurface, useNoticeSlot } from "./noticeLayout";
+import { revealFocusedControl, useNoticeSlot } from "./noticeLayout";
 
 function SlotProbe({ onSlot }: { onSlot: (slot: HTMLElement | null) => void }) {
   onSlot(useNoticeSlot());
@@ -13,39 +13,111 @@ async function flush() {
   });
 }
 
-describe("hasModalSurface / subscribeModalSurface", () => {
+function rect(top: number, bottom: number): DOMRect {
+  return { top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) };
+}
+
+describe("revealFocusedControl", () => {
+  let content: HTMLElement;
+  let button: HTMLButtonElement;
+  let outside: HTMLButtonElement;
+  const scrollIntoView = vi.fn();
+
   beforeEach(() => {
-    document.body.innerHTML = "";
+    document.body.innerHTML = `<section class="phone-frame"><div class="content"><button>안</button></div></section><button id="outside">밖</button>`;
+    content = document.querySelector<HTMLElement>(".content")!;
+    button = content.querySelector("button")!;
+    outside = document.querySelector<HTMLButtonElement>("#outside")!;
+    scrollIntoView.mockClear();
+    button.scrollIntoView = scrollIntoView;
   });
 
-  it("aria-modal 요소가 있을 때만 모달이 열린 것으로 본다", () => {
-    expect(hasModalSurface()).toBe(false);
-    document.body.innerHTML = `<div class="toast-card"></div>`;
-    expect(hasModalSurface()).toBe(false);
-    document.body.innerHTML = `<div role="dialog" aria-modal="true"></div>`;
-    expect(hasModalSurface()).toBe(true);
+  function layout(contentBox: [number, number], buttonBox: [number, number]) {
+    content.getBoundingClientRect = () => rect(...contentBox);
+    button.getBoundingClientRect = () => rect(...buttonBox);
+  }
+
+  it("B1: 이미 포커스한 컨트롤이 본문이 줄어 잘리면 필요한 만큼만(nearest) 스크롤하고 포커스는 그대로 둔다", () => {
+    button.focus();
+    layout([0, 400], [400, 444]); // 줄어든 본문(0–400) 밖으로 밀려난 컨트롤
+    revealFocusedControl(content, 500); // 이전 본문은 0–500: 컨트롤이 완전히 보였다
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(document.activeElement).toBe(button);
   });
 
-  it("처음 상태를 알리고 열리고 닫힐 때만 다시 알린다", async () => {
-    const listener = vi.fn();
-    const unsubscribe = subscribeModalSurface(listener);
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(listener).toHaveBeenLastCalledWith(false);
+  it("일부만 잘려도(44px 중 일부) 이전보다 더 잘렸다면 드러낸다", () => {
+    button.focus();
+    layout([0, 400], [380, 424]);
+    revealFocusedControl(content, 500);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
 
-    const dialog = document.createElement("div");
-    dialog.setAttribute("aria-modal", "true");
-    document.body.appendChild(dialog);
-    await flush();
-    expect(listener).toHaveBeenLastCalledWith(true);
+  it("줄어들기 전에도 보이지 않던 컨트롤은 건드리지 않는다", () => {
+    button.focus();
+    layout([0, 400], [700, 744]);
+    revealFocusedControl(content, 500);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
 
-    document.body.appendChild(document.createElement("p"));
-    await flush();
-    expect(listener).toHaveBeenCalledTimes(2);
+  it("여전히 다 보이면 스크롤하지 않는다", () => {
+    button.focus();
+    layout([0, 400], [100, 144]);
+    revealFocusedControl(content, 500);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
 
-    dialog.remove();
+  it("포커스가 본문 밖에 있거나 없으면 아무것도 하지 않는다", () => {
+    layout([0, 400], [400, 444]);
+    outside.focus();
+    revealFocusedControl(content, 500);
+    (document.activeElement as HTMLElement).blur();
+    revealFocusedControl(content, 500);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+});
+
+describe("useNoticeSlot의 본문 크기 감시", () => {
+  let trigger: () => void = () => {};
+  const scrollIntoView = vi.fn();
+
+  beforeEach(() => {
+    document.body.innerHTML = `<section class="phone-frame"><div class="content"><button>안</button></div></section>`;
+    scrollIntoView.mockClear();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          trigger = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("본문이 줄어들 때만 확인하고, 커질 때는 스크롤하지 않는다", async () => {
+    const content = document.querySelector<HTMLElement>(".content")!;
+    const button = content.querySelector("button")!;
+    button.scrollIntoView = scrollIntoView;
+    let height = 500;
+    content.getBoundingClientRect = () => rect(0, height);
+    button.getBoundingClientRect = () => rect(456, 500);
+
+    render(<SlotProbe onSlot={() => {}} />);
     await flush();
-    expect(listener).toHaveBeenLastCalledWith(false);
-    unsubscribe();
+    button.focus();
+
+    height = 410;
+    act(() => trigger());
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    height = 500;
+    act(() => trigger());
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 });
 

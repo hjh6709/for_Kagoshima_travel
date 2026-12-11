@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   coordinatePwaUpdate,
   createPwaFormChangeTracker,
+  isPwaUpdateSafe,
 } from "./pwaUpdateCoordinator";
 
 function ControlledForm() {
@@ -83,5 +84,16 @@ describe("coordinatePwaUpdate", () => {
 
     expect(onBlocked).toHaveBeenCalledTimes(1);
     expect(updateServiceWorker).not.toHaveBeenCalled();
+  });
+});
+
+describe("isPwaUpdateSafe", () => {
+  it("저장하지 않은 입력도 진행 중인 요청도 없을 때만 안전하다(자동·수동 적용이 공유)", () => {
+    const check = (unsaved: boolean, pending: boolean) =>
+      isPwaUpdateSafe({ hasUnsavedFormChanges: () => unsaved, hasPendingMutation: () => pending });
+    expect(check(false, false)).toBe(true);
+    expect(check(true, false)).toBe(false);
+    expect(check(false, true)).toBe(false);
+    expect(check(true, true)).toBe(false);
   });
 });

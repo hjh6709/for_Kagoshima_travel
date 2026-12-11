@@ -1,17 +1,33 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// pwaStatus는 지속 상태를 모듈 전역에 기억하므로 테스트마다 새로 불러온다.
+// pwaStatus와 활성 모달 목록은 상태를 모듈 전역에 기억하므로 테스트마다 새로 불러온다.
+let openModal: () => { close: () => void };
+
 async function loadModules() {
   vi.resetModules();
   const status = await import("../pwaStatus");
+  const dialogs = await import("../activeDialogs");
   const banner = await import("./PwaStatusBanner");
+  openModal = () => {
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.appendChild(dialog);
+    const unregister = dialogs.registerActiveDialog(dialog);
+    return {
+      close: () => {
+        unregister();
+        dialog.remove();
+      },
+    };
+  };
   return {
-    publishPwaStatus: status.publishPwaStatus,
-    setPwaUpdateHandler: status.setPwaUpdateHandler,
+    ...status,
+    registerActiveDialog: dialogs.registerActiveDialog,
     PwaStatusBanner: banner.PwaStatusBanner,
     selectNotice: banner.selectNotice,
-    reduceNotice: banner.reduceNotice,
+    reduceConnectivity: banner.reduceConnectivity,
   };
 }
 
@@ -29,17 +45,7 @@ function mountFrame({ withTabs = true } = {}) {
   return frame;
 }
 
-function openModal() {
-  const dialog = document.createElement("div");
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  document.body.appendChild(dialog);
-  return {
-    close: () => dialog.remove(),
-  };
-}
-
-// MutationObserver 콜백과 React 상태 갱신을 모두 흘려보낸다.
+// 구독 콜백과 React 상태 갱신을 모두 흘려보낸다.
 async function flush() {
   await act(async () => {
     await Promise.resolve();
@@ -310,17 +316,6 @@ describe("PwaStatusBanner", () => {
       expect(screen.queryByText(READY)).not.toBeInTheDocument();
     });
 
-    it("지금 업데이트를 누르면 적용을 요청하되 재시작되기 전까지는 다시 시도할 수 있게 남는다", async () => {
-      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
-      const apply = vi.fn().mockResolvedValue(undefined);
-      setPwaUpdateHandler(apply);
-      act(() => publishPwaStatus("update-ready"));
-
-      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
-      expect(apply).toHaveBeenCalledWith(true);
-      expect(screen.getByRole("button", { name: UPDATE })).toBeInTheDocument();
-    });
-
     it("닫은 업데이트는 같은 상태를 다시 구독해도 되살아나지 않는다", async () => {
       const { publishPwaStatus, PwaStatusBanner } = await setup();
       act(() => publishPwaStatus("update-ready"));
@@ -342,8 +337,180 @@ describe("PwaStatusBanner", () => {
     });
   });
 
+  describe("업데이트 적용 수명", () => {
+    let worker: { listeners: Map<string, () => void>; waiting: unknown } | null = null;
+
+    function installServiceWorker(waiting: unknown) {
+      worker = { listeners: new Map(), waiting };
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: {
+          getRegistration: async () => ({ waiting: worker!.waiting }),
+          addEventListener: (name: string, listener: () => void) => worker!.listeners.set(name, listener),
+          removeEventListener: (name: string) => worker!.listeners.delete(name),
+        },
+      });
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+      worker = null;
+    });
+
+    async function click() {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: UPDATE }));
+      });
+    }
+
+    it("안전하면 적용을 요청하고, 활성화 증거가 없으면 완료로 보지 않아 다시 시도할 수 있다", async () => {
+      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
+      const apply = vi.fn().mockResolvedValue(undefined);
+      setPwaUpdateHandler(apply, () => true);
+      act(() => publishPwaStatus("update-ready"));
+
+      await click();
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(apply).toHaveBeenCalledWith(true);
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+
+      await click();
+      expect(apply).toHaveBeenCalledTimes(2);
+    });
+
+    it("요청을 처리하는 동안에는 버튼이 잠기고 반복 클릭은 요청을 한 번만 보낸다", async () => {
+      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
+      let finish!: () => void;
+      const apply = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+      setPwaUpdateHandler(apply);
+      act(() => publishPwaStatus("update-ready"));
+
+      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
+      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
+      expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+      expect(screen.getByText("새 버전을 적용하는 중입니다.")).toBeInTheDocument();
+      expect(apply).toHaveBeenCalledTimes(1);
+
+      await act(async () => finish());
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+    });
+
+    it("적용이 실패하면 실패를 알리고 다시 시도할 수 있으며, 다시 마운트해도 시도 이력을 잃지 않는다", async () => {
+      const { publishPwaStatus, setPwaUpdateHandler, PwaStatusBanner } = await setup();
+      const apply = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue(undefined);
+      setPwaUpdateHandler(apply);
+      act(() => publishPwaStatus("update-ready"));
+
+      await click();
+      expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
+
+      cleanup();
+      render(<PwaStatusBanner />);
+      await flush();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+
+      await click();
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/업데이트를 적용하지 못했습니다/)).not.toBeInTheDocument();
+    });
+
+    it("끝나지 않는 요청은 제한 시간 뒤 실패로 보고 다시 시도할 수 있다", async () => {
+      vi.useFakeTimers();
+      const { publishPwaStatus, setPwaUpdateHandler, PWA_UPDATE_TIMEOUT_MS } = await setup();
+      const apply = vi.fn(() => new Promise<void>(() => {}));
+      setPwaUpdateHandler(apply);
+      act(() => publishPwaStatus("update-ready"));
+
+      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
+      expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+      await act(async () => {
+        vi.advanceTimersByTime(PWA_UPDATE_TIMEOUT_MS + 1);
+      });
+      expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+    });
+
+    it("B4: 끝나지 않은 시도 뒤 다시 마운트해도 재시도 행동이 남는다", async () => {
+      const { publishPwaStatus, setPwaUpdateHandler, PwaStatusBanner } = await setup();
+      const interrupted = vi.fn(async () => {});
+      setPwaUpdateHandler(interrupted);
+      act(() => publishPwaStatus("update-ready"));
+      await click();
+
+      cleanup();
+      render(<PwaStatusBanner />);
+      await flush();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+    });
+
+    it("대기 중인 워커가 사라졌다는 실제 증거가 있어야 완료로 본다", async () => {
+      installServiceWorker(null);
+      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
+      setPwaUpdateHandler(vi.fn().mockResolvedValue(undefined));
+      act(() => publishPwaStatus("update-ready"));
+
+      await click();
+      expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
+    });
+
+    it("대기 중인 워커가 그대로면 완료가 아니다", async () => {
+      installServiceWorker({});
+      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
+      setPwaUpdateHandler(vi.fn().mockResolvedValue(undefined));
+      act(() => publishPwaStatus("update-ready"));
+
+      await click();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+    });
+
+    it("새 워커가 제어를 넘겨받으면(controllerchange) 완료로 본다", async () => {
+      installServiceWorker({});
+      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
+      let finish!: () => void;
+      setPwaUpdateHandler(() => new Promise<void>((resolve) => (finish = resolve)));
+      act(() => publishPwaStatus("update-ready"));
+
+      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
+      act(() => worker!.listeners.get("controllerchange")!());
+      expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
+      await act(async () => finish());
+      expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
+    });
+
+    it("수동 적용도 자동 적용과 같은 안전 검사를 거친다: 저장하지 않은 입력이 있으면 적용하지 않고 안내한다", async () => {
+      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
+      const apply = vi.fn().mockResolvedValue(undefined);
+      let safe = false;
+      setPwaUpdateHandler(apply, () => safe);
+      act(() => publishPwaStatus("update-ready"));
+
+      await click();
+      expect(apply).not.toHaveBeenCalled();
+      expect(screen.getByText(/저장하지 않은 입력이나 진행 중인 요청이 남아 있어/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+
+      safe = true;
+      await click();
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/저장하지 않은 입력이나 진행 중인 요청이 남아 있어/)).not.toBeInTheDocument();
+    });
+
+    it("닫은 업데이트는 다시 마운트해도 되살아나지 않고, 새 업데이트 이벤트가 오면 다시 알린다", async () => {
+      const { publishPwaStatus, PwaStatusBanner } = await setup();
+      act(() => publishPwaStatus("update-ready"));
+      fireEvent.click(screen.getByRole("button", { name: "알림 닫기" }));
+      cleanup();
+      render(<PwaStatusBanner />);
+      await flush();
+      expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
+
+      act(() => publishPwaStatus("update-ready"));
+      expect(screen.getByRole("button", { name: UPDATE })).toBeInTheDocument();
+    });
+  });
+
   describe("등록 오류", () => {
-    it("바로 경고로 보이고 업데이트 안내보다 먼저 보이다가 사라지면 업데이트가 돌아온다", async () => {
+    it("경고로 보이고 업데이트 안내보다 먼저 보이며 시간이 지나도 사라지지 않는다", async () => {
       vi.useFakeTimers();
       const { publishPwaStatus } = await setup();
       act(() => publishPwaStatus("update-ready"));
@@ -351,9 +518,77 @@ describe("PwaStatusBanner", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(REGISTER_ERROR);
       expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
 
-      act(() => vi.advanceTimersByTime(5001));
+      act(() => vi.advanceTimersByTime(10 * 60_000));
+      expect(screen.getByText(REGISTER_ERROR)).toBeInTheDocument();
+    });
+
+    it("닫으면 업데이트가 돌아오고, 다시 마운트해도 닫은 오류는 되살아나지 않는다", async () => {
+      const { publishPwaStatus, PwaStatusBanner } = await setup();
+      act(() => publishPwaStatus("update-ready"));
+      act(() => publishPwaStatus("register-error"));
+      fireEvent.click(screen.getByRole("button", { name: "알림 닫기" }));
       expect(screen.queryByText(REGISTER_ERROR)).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: UPDATE })).toBeInTheDocument();
+
+      cleanup();
+      render(<PwaStatusBanner />);
+      await flush();
+      expect(screen.queryByText(REGISTER_ERROR)).not.toBeInTheDocument();
+    });
+
+    it("닫지 않은 오류는 다시 마운트해도 남아 있다", async () => {
+      const { publishPwaStatus, PwaStatusBanner } = await setup();
+      act(() => publishPwaStatus("register-error"));
+      cleanup();
+      render(<PwaStatusBanner />);
+      await flush();
+      expect(screen.getByText(REGISTER_ERROR)).toBeInTheDocument();
+    });
+
+    it("B3: 연결이 복구되어도 서비스 워커 등록 오류는 해소되지 않는다(아직 한 번도 보이지 않았어도)", async () => {
+      vi.useFakeTimers();
+      const { publishPwaStatus } = await setup();
+      await goOffline();
+      act(() => publishPwaStatus("register-error"));
+      expect(screen.queryByText(REGISTER_ERROR)).not.toBeInTheDocument();
+
+      goOnline();
+      expect(screen.getByRole("alert")).toHaveTextContent(REGISTER_ERROR);
+      expect(screen.queryByText(RESTORED)).not.toBeInTheDocument();
+    });
+
+    it("B3: 오류가 보이는 동안 오프라인이 되었다 복구되어도 오류가 남고, 복구 안내는 오류가 닫힌 뒤에 보인다", async () => {
+      vi.useFakeTimers();
+      const { publishPwaStatus } = await setup();
+      act(() => publishPwaStatus("register-error"));
+      await goOffline();
+      expect(screen.getByText(OFFLINE)).toBeInTheDocument();
+      goOnline();
+      expect(screen.getByText(REGISTER_ERROR)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "알림 닫기" }));
+      expect(screen.getByText(RESTORED)).toBeInTheDocument();
+    });
+
+    it("B3: 오류가 반복되거나 오류 뒤에 오프라인 준비가 성공하면 실제로 해소된 것으로 본다", async () => {
+      const { publishPwaStatus } = await setup();
+      act(() => {
+        publishPwaStatus("register-error");
+        publishPwaStatus("register-error");
+      });
+      expect(screen.getAllByText(REGISTER_ERROR)).toHaveLength(1);
+
+      act(() => publishPwaStatus("offline-ready"));
+      expect(screen.queryByText(REGISTER_ERROR)).not.toBeInTheDocument();
+      expect(screen.getByText(READY)).toBeInTheDocument();
+    });
+
+    it("닫은 오류도 새 등록 실패가 다시 보고되면 다시 알린다", async () => {
+      const { publishPwaStatus } = await setup();
+      act(() => publishPwaStatus("register-error"));
+      fireEvent.click(screen.getByRole("button", { name: "알림 닫기" }));
+      act(() => publishPwaStatus("register-error"));
+      expect(screen.getByText(REGISTER_ERROR)).toBeInTheDocument();
     });
   });
 
@@ -453,35 +688,53 @@ describe("PwaStatusBanner", () => {
   });
 });
 
-describe("selectNotice / reduceNotice", () => {
-  const base = { offline: false, offlineDismissed: false, updateReady: false, feedback: null };
+describe("selectNotice / reduceConnectivity", () => {
+  const idle = { update: "idle", updateDismissed: false, updateNote: null, registerError: false, offlineReady: false } as const;
+  const quiet = { offline: false, offlineDismissed: false, restoredId: null };
 
   it("우선순위: 오프라인 경고 > 등록 오류 > 업데이트 > 성공 안내, 모달이면 아무것도 없다", async () => {
-    const { selectNotice, reduceNotice } = await loadModules();
-    const ready = reduceNotice(base, {
-      type: "feedback",
-      notice: { toast: { id: "offline-ready", type: "success", message: "x" }, duration: 1 },
-    }).feedback!;
-    const error = { toast: { id: "register-error", type: "error" as const, message: "x" }, duration: 1 };
+    const { selectNotice } = await loadModules();
+    const all = { ...idle, update: "available", registerError: true, offlineReady: true } as const;
 
-    const withUpdate = { ...base, updateReady: true, feedback: ready };
-    expect(selectNotice(withUpdate, false)?.toast.id).toBe("update-ready");
-    expect(selectNotice({ ...withUpdate, feedback: error }, false)?.toast.id).toBe("register-error");
-    expect(selectNotice({ ...withUpdate, offline: true, feedback: error }, false)?.toast.id).toBe("network-offline");
-    expect(selectNotice({ ...base, feedback: ready }, false)).toBe(ready);
-    expect(selectNotice({ ...withUpdate, offline: true }, true)).toBeNull();
+    expect(selectNotice({ ...all, registerError: false }, quiet, false)?.kind).toBe("update");
+    expect(selectNotice(all, quiet, false)?.kind).toBe("register-error");
+    expect(selectNotice(all, { ...quiet, offline: true }, false)?.kind).toBe("offline");
+    expect(selectNotice({ ...idle, offlineReady: true }, quiet, false)?.kind).toBe("offline-ready");
+    expect(selectNotice({ ...idle, offlineReady: true }, { ...quiet, restoredId: "r" }, false)?.kind).toBe("restored");
+    expect(selectNotice(all, { ...quiet, offline: true }, true)).toBeNull();
   });
 
-  it("선택은 모달 여부와 무관하게 상태를 바꾸지 않는다", async () => {
+  it("닫은 업데이트와 닫은 오프라인 경고는 선택에서 빠지고 아래 순위가 드러난다", async () => {
     const { selectNotice } = await loadModules();
-    const state = { ...base, updateReady: true };
-    selectNotice(state, true);
-    expect(state).toEqual({ ...base, updateReady: true });
+    const pending = { ...idle, update: "available", offlineReady: true } as const;
+    expect(selectNotice({ ...pending, updateDismissed: true }, quiet, false)?.kind).toBe("offline-ready");
+    expect(selectNotice(pending, { ...quiet, offline: true, offlineDismissed: true }, false)?.kind).toBe("update");
+  });
+
+  it("선택은 입력 상태를 바꾸지 않는다", async () => {
+    const { selectNotice } = await loadModules();
+    const pwa = { ...idle, update: "available" } as const;
+    const snapshot = JSON.stringify([pwa, quiet]);
+    selectNotice(pwa, quiet, true);
+    selectNotice(pwa, quiet, false);
+    expect(JSON.stringify([pwa, quiet])).toBe(snapshot);
   });
 
   it("확인된 오프라인이 없으면 online 이벤트는 상태를 바꾸지 않는다", async () => {
-    const { reduceNotice } = await loadModules();
-    const restored = { toast: { id: "network-restored-1", type: "success" as const, message: "x" }, duration: 1 };
-    expect(reduceNotice(base, { type: "online", restored })).toBe(base);
+    const { reduceConnectivity } = await loadModules();
+    expect(reduceConnectivity(quiet, { type: "online", restoredId: "r" })).toBe(quiet);
+  });
+
+  it("다시 끊기면 복구 안내를 버리고, 확정된 오프라인에서 복귀하면 경고를 거둔다", async () => {
+    const { reduceConnectivity } = await loadModules();
+    const restored = { ...quiet, restoredId: "r" };
+    expect(reduceConnectivity(restored, { type: "offline-event" }).restoredId).toBeNull();
+    const offline = reduceConnectivity(quiet, { type: "offline-confirmed" });
+    expect(offline.offline).toBe(true);
+    expect(reduceConnectivity(offline, { type: "online", restoredId: "r2" })).toEqual({
+      offline: false,
+      offlineDismissed: false,
+      restoredId: "r2",
+    });
   });
 });

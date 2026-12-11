@@ -138,6 +138,11 @@
   font-weight: var(--font-weight-display);
 }
 
+.toast-action:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .toast-close {
   display: inline-flex;
   align-items: center;

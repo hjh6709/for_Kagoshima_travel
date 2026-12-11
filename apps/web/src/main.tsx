@@ -8,6 +8,7 @@ import { publishPwaStatus, setPwaUpdateHandler } from "./shared/pwaStatus";
 import {
   coordinatePwaUpdate,
   createPwaFormChangeTracker,
+  isPwaUpdateSafe,
 } from "./shared/pwaUpdateCoordinator";
 import "./styles.css";
 
@@ -26,7 +27,13 @@ const updateServiceWorker = registerSW({
   onRegisterError: () => publishPwaStatus("register-error"),
 });
 
-setPwaUpdateHandler(updateServiceWorker);
+// 수동 "지금 업데이트"도 자동 적용과 같은 안전 검사(저장하지 않은 입력, 진행 중인 요청)를 거친다.
+setPwaUpdateHandler(updateServiceWorker, () =>
+  isPwaUpdateSafe({
+    hasPendingMutation: hasPendingApiMutation,
+    hasUnsavedFormChanges: pwaFormChangeTracker.hasUnsavedChanges,
+  }),
+);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -27,18 +27,25 @@ export type PwaHarness = {
   origin: string;
   /** 0이 아니면 sw.js 끝에 주석을 붙여 브라우저가 "업데이트된 워커"로 인식하게 한다. */
   setWorkerRevision(revision: number): void;
+  /** true이면 sw.js가 500으로 응답해 서비스 워커 등록이 실패한다(등록 오류 시험용). */
+  setWorkerFailure(failing: boolean): void;
   close(): Promise<void>;
 };
 
 export async function startPwaHarness(): Promise<PwaHarness> {
   const dist = resolve(process.env.PWA_NOTICE_DIST ?? "dist");
   let revision = 0;
+  let workerFailing = false;
 
   const server: Server = createServer(async (request, response) => {
     try {
       const path = new URL(request.url ?? "/", "http://localhost").pathname;
       const file = extname(path) ? resolve(dist, `.${path}`) : resolve(dist, "index.html");
       if (!file.startsWith(dist + sep)) throw new Error("path");
+      if (path === "/sw.js" && workerFailing) {
+        response.writeHead(500, { "Cache-Control": "no-store" }).end();
+        return;
+      }
       let body = await readFile(file);
       if (path === "/sw.js" && revision > 0) {
         body = Buffer.concat([body, Buffer.from(`\n// synthetic worker revision ${revision}\n`)]);
@@ -60,6 +67,9 @@ export async function startPwaHarness(): Promise<PwaHarness> {
     origin: `http://localhost:${address.port}`,
     setWorkerRevision(next) {
       revision = next;
+    },
+    setWorkerFailure(failing) {
+      workerFailing = failing;
     },
     close: () => new Promise<void>((done) => server.close(() => done())),
   };

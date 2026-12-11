@@ -74,13 +74,23 @@ export function createPwaFormChangeTracker(root: Document = document) {
   };
 }
 
+type UpdateSafetyChecks = Pick<CoordinatePwaUpdateOptions, "hasPendingMutation" | "hasUnsavedFormChanges">;
+
+/**
+ * 지금 새 버전을 적용해도 저장하지 않은 입력이나 진행 중인 요청을 잃지 않는가.
+ * 자동 적용(coordinatePwaUpdate)과 사용자가 누르는 수동 적용이 같은 기준을 쓴다.
+ */
+export function isPwaUpdateSafe({ hasPendingMutation, hasUnsavedFormChanges }: UpdateSafetyChecks) {
+  return !hasUnsavedFormChanges() && !hasPendingMutation();
+}
+
 export function coordinatePwaUpdate({
   hasPendingMutation,
   hasUnsavedFormChanges,
   onBlocked,
   updateServiceWorker,
 }: CoordinatePwaUpdateOptions) {
-  if (hasUnsavedFormChanges() || hasPendingMutation()) {
+  if (!isPwaUpdateSafe({ hasPendingMutation, hasUnsavedFormChanges })) {
     onBlocked();
     return;
   }

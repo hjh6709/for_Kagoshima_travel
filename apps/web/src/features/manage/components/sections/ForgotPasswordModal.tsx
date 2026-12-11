@@ -1,6 +1,7 @@
 import { Key, Mail, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { forgotPassword, sendVerificationCode } from "../../../../api/auth";
+import { useActiveDialog } from "../../../../shared/activeDialogs";
 
 interface ForgotPasswordModalProps {
   onClose: () => void;
@@ -8,6 +9,9 @@ interface ForgotPasswordModalProps {
 }
 
 export function ForgotPasswordModal({ onClose, onSuccessToast }: ForgotPasswordModalProps) {
+  const dialogRef = useRef<HTMLElement>(null);
+  // 이 대화상자는 포커스 트랩을 쓰지 않지만, 활성 모달로는 등록해 배경 상태 알림이 위에 겹치지 않게 한다.
+  useActiveDialog(dialogRef, true);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [tempPassword, setTempPassword] = useState("");
@@ -102,6 +106,7 @@ export function ForgotPasswordModal({ onClose, onSuccessToast }: ForgotPasswordM
         aria-labelledby="forgot-password-title"
         aria-modal="true"
         className="forgot-password-dialog"
+        ref={dialogRef}
         role="dialog"
       >
         <header className="forgot-password-header">

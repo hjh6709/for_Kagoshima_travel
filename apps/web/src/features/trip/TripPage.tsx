@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AuthResponse } from "../../api/auth";
+import { RetainedSurface } from "../../shared/components/RetainedSurface";
 import {
   BottomTabs,
   ConciergeTab,
@@ -81,9 +82,9 @@ export function TripPage(props: TripPageComponentProps) {
             <FlightTab {...props} onNavigateToMyPage={navigateToMyPage} />
           )}
           {hasVisitedMap && (
-            <div hidden={activeTab !== "map"}>
+            <RetainedSurface active={activeTab === "map"}>
               <MapTab {...props} onNavigateToMyPage={navigateToMyPage} />
-            </div>
+            </RetainedSurface>
           )}
           {activeTab === "concierge" && (
             <ConciergeTab {...props} onNavigateToMyPage={navigateToMyPage} />
