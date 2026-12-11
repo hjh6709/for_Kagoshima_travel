@@ -1,66 +1,106 @@
-import { render } from "@testing-library/react";
-import { useRef } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasBlockingSurface, NOTICE_BOTTOM_OFFSET_VAR, useNoticeBottomOffset } from "./noticeLayout";
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hasModalSurface, subscribeModalSurface, useNoticeSlot } from "./noticeLayout";
 
-function Nav({ top, height }: { top: number; height: number }) {
-  const ref = useRef<HTMLElement>(null);
-  useNoticeBottomOffset(ref);
-  return (
-    <nav
-      ref={(node) => {
-        ref.current = node;
-        if (node) {
-          node.getBoundingClientRect = () => ({ top, height, bottom: top + height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) });
-        }
-      }}
-    />
-  );
+function SlotProbe({ onSlot }: { onSlot: (slot: HTMLElement | null) => void }) {
+  onSlot(useNoticeSlot());
+  return null;
 }
 
-describe("useNoticeBottomOffset", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    document.documentElement.style.removeProperty(NOTICE_BOTTOM_OFFSET_VAR);
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
   });
+}
 
-  it("뷰포트 하단에서 내비게이션 윗변까지의 거리를 알리고, 사라지면 지운다", () => {
-    vi.stubGlobal("innerHeight", 812);
-    const { unmount } = render(<Nav top={728} height={84} />);
-    expect(document.documentElement.style.getPropertyValue(NOTICE_BOTTOM_OFFSET_VAR)).toBe("84px");
-
-    unmount();
-    expect(document.documentElement.style.getPropertyValue(NOTICE_BOTTOM_OFFSET_VAR)).toBe("");
-  });
-
-  it("데스크톱 프레임처럼 바닥에서 떨어진 내비게이션도 윗변 기준으로 계산한다", () => {
-    vi.stubGlobal("innerHeight", 900);
-    render(<Nav top={792} height={84} />);
-    expect(document.documentElement.style.getPropertyValue(NOTICE_BOTTOM_OFFSET_VAR)).toBe("108px");
-  });
-
-  it("보이지 않는 내비게이션은 값을 남기지 않는다", () => {
-    vi.stubGlobal("innerHeight", 812);
-    render(<Nav top={0} height={0} />);
-    expect(document.documentElement.style.getPropertyValue(NOTICE_BOTTOM_OFFSET_VAR)).toBe("");
-  });
-});
-
-describe("hasBlockingSurface", () => {
-  afterEach(() => {
+describe("hasModalSurface / subscribeModalSurface", () => {
+  beforeEach(() => {
     document.body.innerHTML = "";
   });
 
-  it("열린 모달과 다른 출처의 알림은 가리는 표면, PWA 자신의 알림은 아니다", () => {
-    expect(hasBlockingSurface()).toBe(false);
-
-    document.body.innerHTML = `<div class="toast-viewport" data-notice-source="pwa"><div class="toast-card"></div></div>`;
-    expect(hasBlockingSurface()).toBe(false);
-
-    document.body.innerHTML += `<div class="toast-viewport toast-viewport-top"><div class="toast-card"></div></div>`;
-    expect(hasBlockingSurface()).toBe(true);
-
+  it("aria-modal 요소가 있을 때만 모달이 열린 것으로 본다", () => {
+    expect(hasModalSurface()).toBe(false);
+    document.body.innerHTML = `<div class="toast-card"></div>`;
+    expect(hasModalSurface()).toBe(false);
     document.body.innerHTML = `<div role="dialog" aria-modal="true"></div>`;
-    expect(hasBlockingSurface()).toBe(true);
+    expect(hasModalSurface()).toBe(true);
+  });
+
+  it("처음 상태를 알리고 열리고 닫힐 때만 다시 알린다", async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeModalSurface(listener);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenLastCalledWith(false);
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.appendChild(dialog);
+    await flush();
+    expect(listener).toHaveBeenLastCalledWith(true);
+
+    document.body.appendChild(document.createElement("p"));
+    await flush();
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    dialog.remove();
+    await flush();
+    expect(listener).toHaveBeenLastCalledWith(false);
+    unsubscribe();
+  });
+});
+
+describe("useNoticeSlot", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+  afterEach(cleanup);
+
+  it("프레임이 없으면 null이다", () => {
+    const seen: Array<HTMLElement | null> = [];
+    render(<SlotProbe onSlot={(slot) => seen.push(slot)} />);
+    expect(seen.at(-1)).toBeNull();
+  });
+
+  it("하단 탭이 있으면 그 바로 앞에, 없으면 프레임 맨 뒤에 줄을 만든다", async () => {
+    document.body.innerHTML = `<section class="phone-frame"><div class="content"></div><nav class="bottom-tabs"></nav></section>`;
+    const seen: Array<HTMLElement | null> = [];
+    render(<SlotProbe onSlot={(slot) => seen.push(slot)} />);
+    await flush();
+    const slot = seen.at(-1)!;
+    expect(slot.className).toBe("notice-slot");
+    expect(slot.nextElementSibling).toHaveClass("bottom-tabs");
+    expect(slot.previousElementSibling).toHaveClass("content");
+
+    cleanup();
+    document.body.innerHTML = `<section class="phone-frame"><div class="content"></div></section>`;
+    render(<SlotProbe onSlot={(next) => seen.push(next)} />);
+    await flush();
+    expect(seen.at(-1)!.nextElementSibling).toBeNull();
+  });
+
+  it("프레임이 교체되면 새 프레임에 줄을 만들고 줄이 둘이 되지 않는다", async () => {
+    document.body.innerHTML = `<section class="phone-frame"><div class="content"></div></section>`;
+    const seen: Array<HTMLElement | null> = [];
+    render(<SlotProbe onSlot={(slot) => seen.push(slot)} />);
+    await flush();
+    const first = seen.at(-1)!;
+
+    act(() => {
+      document.body.innerHTML = `<section class="phone-frame"><div class="content"></div></section>`;
+    });
+    await flush();
+    const second = seen.at(-1)!;
+    expect(second).not.toBe(first);
+    expect(second.isConnected).toBe(true);
+    expect(document.querySelectorAll(".notice-slot")).toHaveLength(1);
+  });
+
+  it("언마운트하면 만든 줄을 지운다", async () => {
+    document.body.innerHTML = `<section class="phone-frame"><div class="content"></div></section>`;
+    const { unmount } = render(<SlotProbe onSlot={() => {}} />);
+    await flush();
+    expect(document.querySelectorAll(".notice-slot")).toHaveLength(1);
+    unmount();
+    expect(document.querySelectorAll(".notice-slot")).toHaveLength(0);
   });
 });

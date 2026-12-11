@@ -14,14 +14,39 @@
   top: calc(12px + env(safe-area-inset-top));
 }
 
-.toast-viewport-bottom {
-  /* 하단 탭처럼 바닥에 붙은 내비게이션이 있으면 그 위에 띄운다.
-     --notice-bottom-offset은 내비게이션이 직접 측정해 알린다(shared/noticeLayout.ts).
-     없으면 기존처럼 safe area 위 12px. */
-  bottom: max(
-    calc(12px + env(safe-area-inset-bottom)),
-    calc(var(--notice-bottom-offset, 0px) + 8px)
-  );
+/*
+ * inline: 앱 상태 안내(오프라인 준비·업데이트·연결 상태). 떠 있지 않고 프레임 안의
+ * 본문과 하단 탭 사이에서 자리를 차지한다. 알림이 있는 동안 본문 스크롤 영역이 그만큼 줄어
+ * 어떤 조작 요소도 가려지거나 가로채이지 않는다(WCAG 2.2 2.4.11).
+ */
+.notice-slot {
+  min-width: 0;
+  background: var(--c-bg);
+}
+
+.notice-slot:empty {
+  display: none;
+}
+
+/* 하단 탭이 없는 화면에서는 줄이 프레임 맨 아래이므로 홈 인디케이터 영역을 비운다. */
+.notice-slot:last-child {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.toast-viewport-inline {
+  position: static;
+  z-index: auto;
+  width: 100%;
+  padding: 8px 12px;
+  transform: none;
+  pointer-events: auto;
+}
+
+.toast-viewport-inline .toast-card {
+  /* 글자를 키우거나 가로 화면에서 알림이 화면 대부분을 차지하지 않도록 상한을 두고 안에서 스크롤한다. */
+  max-height: min(40dvh, 280px);
+  overflow-y: auto;
+  box-shadow: 0 4px 14px rgba(23, 51, 61, 0.12);
 }
 
 .toast-card {

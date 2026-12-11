@@ -37,6 +37,27 @@ export default defineConfig({
         storageState: "e2e/.auth/owner.json",
       },
     })),
+    // 서비스 워커가 켜진 실제 빌드에서 알림과 조작의 관계를 검증한다(e2e/pwa-notice.spec.ts).
+    // 스위트가 loopback 서버와 합성 API를 직접 띄우므로 아래 webServer와 독립적이다.
+    ...[
+      { name: "375x812", width: 375, height: 812 },
+      { name: "320x568", width: 320, height: 568 },
+      { name: "667x375", width: 667, height: 375 },
+      { name: "195x700", width: 195, height: 700 },
+      { name: "1280x900", width: 1280, height: 900 },
+    ].map((viewport) => ({
+      name: `pwa-notice-${viewport.name}`,
+      testMatch: /pwa-notice\.spec\.ts/,
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: viewport.width, height: viewport.height },
+        hasTouch: true,
+        locale: "ko-KR",
+        timezoneId: "Asia/Seoul",
+        serviceWorkers: "allow" as const,
+        contextOptions: { reducedMotion: "reduce" as const },
+      },
+    })),
   ],
   webServer: [
     {

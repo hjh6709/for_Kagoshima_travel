@@ -1,40 +1,30 @@
-import { useLayoutEffect, type RefObject } from "react";
+import { useEffect, useState } from "react";
 
 /**
- * 하단 알림(토스트)과 화면 조작 영역의 관계를 한곳에서 다룬다.
+ * PWA 상태 알림과 화면 조작 영역의 관계를 한곳에서 다룬다.
  *
- * - 하단 탭처럼 화면 아래에 고정된 내비게이션은 자신이 차지한 높이를
- *   `--notice-bottom-offset`으로 알린다. 하단 알림은 그 위에 뜬다.
- * - 모달(Bottom Sheet·대화상자)이나 다른 알림이 떠 있으면 "가리는 표면"이 있다고 본다.
- *   급하지 않은 알림은 그동안 보류했다가 표면이 사라진 뒤 보여 준다.
+ * - 알림은 화면 위에 떠서 조작을 가리는 토스트가 아니라, 폰 프레임 안의 본문과 하단 탭 사이에
+ *   자리를 차지하는 줄(`.notice-slot`)에 놓인다. 알림이 있으면 본문 스크롤 영역이 그만큼 줄고,
+ *   없으면 줄이 사라진다. 그래서 어떤 버튼도 알림에 가려지거나 가로채이지 않는다.
+ * - 모달(Bottom Sheet·대화상자)이 열려 있는 동안에는 알림을 그리지 않는다. 모달 밖에 조작 요소를
+ *   남기면 포커스 트랩 때문에 키보드로 닿지 못하기 때문이다. 알림 상태는 유지되며 모달이 닫히면 다시 나타난다.
  */
-export const NOTICE_BOTTOM_OFFSET_VAR = "--notice-bottom-offset";
+export const NOTICE_SLOT_CLASS = "notice-slot";
 
-/** 알림을 띄우는 쪽이 자기 자신을 "가리는 표면"으로 세지 않도록 붙이는 표식. */
-export const NOTICE_SOURCE_ATTRIBUTE = "data-notice-source";
-
-const BLOCKING_SURFACE_SELECTOR = [
-  "[aria-modal='true']",
-  `.toast-viewport:not([${NOTICE_SOURCE_ATTRIBUTE}='pwa']) .toast-card`,
-].join(", ");
-
-export function hasBlockingSurface(root: ParentNode = document) {
-  return root.querySelector(BLOCKING_SURFACE_SELECTOR) !== null;
-}
+const MODAL_SELECTOR = "[aria-modal='true']";
 
 export function hasModalSurface(root: ParentNode = document) {
-  return root.querySelector("[aria-modal='true']") !== null;
+  return root.querySelector(MODAL_SELECTOR) !== null;
 }
 
 /**
- * 가리는 표면이 생기거나 사라질 때마다 현재 상태를 알린다.
- * 모달과 토스트는 React 트리 여러 곳에서 열리므로 DOM 변화를 기준으로 판단한다.
+ * 모달이 열리거나 닫힐 때마다 알린다. 모달은 React 트리 여러 곳에서 열리므로 DOM 변화를 기준으로 본다.
  */
-export function subscribeBlockingSurface(listener: (state: { blocked: boolean; modal: boolean }) => void) {
-  let last: { blocked: boolean; modal: boolean } | null = null;
+export function subscribeModalSurface(listener: (open: boolean) => void) {
+  let last: boolean | null = null;
   const emit = () => {
-    const next = { blocked: hasBlockingSurface(), modal: hasModalSurface() };
-    if (last && last.blocked === next.blocked && last.modal === next.modal) return;
+    const next = hasModalSurface();
+    if (next === last) return;
     last = next;
     listener(next);
   };
@@ -52,38 +42,42 @@ export function subscribeBlockingSurface(listener: (state: { blocked: boolean; m
   return () => observer.disconnect();
 }
 
+/** 현재 폰 프레임의 본문과 하단 내비게이션 사이에 알림 줄을 만들고 돌려준다. 프레임이 없으면 null. */
+function ensureSlot(): HTMLElement | null {
+  const frame = document.querySelector<HTMLElement>(".phone-frame");
+  if (!frame) return null;
+
+  const existing = frame.querySelector<HTMLElement>(`:scope > .${NOTICE_SLOT_CLASS}`);
+  if (existing) return existing;
+
+  const slot = document.createElement("div");
+  slot.className = NOTICE_SLOT_CLASS;
+  // 하단 탭이 있으면 그 바로 위, 없으면 프레임의 맨 아래. insertBefore(null)은 맨 뒤에 붙인다.
+  frame.insertBefore(slot, frame.querySelector(":scope > .bottom-tabs"));
+  return slot;
+}
+
 /**
- * 화면 아래에 붙은 내비게이션이 뷰포트 하단에서 차지하는 높이를 CSS 변수로 공개한다.
- * 데스크톱 폰 프레임처럼 내비게이션이 뷰포트 바닥에서 떨어져 있어도
- * "뷰포트 하단 ~ 내비게이션 윗변" 거리를 쓰므로 알림이 내비게이션을 덮지 않는다.
+ * 알림을 그릴 자리를 돌려준다. 화면이 바뀌어 프레임이 새로 만들어지면 새 프레임에 줄을 다시 만든다.
+ * 프레임 DOM은 각 화면이 소유하므로 React Portal로 이 줄 안에만 그린다.
  */
-export function useNoticeBottomOffset(ref: RefObject<HTMLElement | null>) {
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    const root = document.documentElement;
+export function useNoticeSlot() {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
 
-    const update = () => {
-      const rect = element.getBoundingClientRect();
-      if (rect.height === 0) {
-        root.style.removeProperty(NOTICE_BOTTOM_OFFSET_VAR);
-        return;
-      }
-      const occupied = Math.max(0, Math.round(window.innerHeight - rect.top));
-      root.style.setProperty(NOTICE_BOTTOM_OFFSET_VAR, `${occupied}px`);
+  useEffect(() => {
+    const sync = () => {
+      const next = ensureSlot();
+      setSlot((current) => (current === next ? current : next));
     };
 
-    update();
-    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    resizeObserver?.observe(element);
-    window.addEventListener("resize", update);
-    window.visualViewport?.addEventListener("resize", update);
-
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true, subtree: true });
     return () => {
-      resizeObserver?.disconnect();
-      window.removeEventListener("resize", update);
-      window.visualViewport?.removeEventListener("resize", update);
-      root.style.removeProperty(NOTICE_BOTTOM_OFFSET_VAR);
+      observer.disconnect();
+      document.querySelectorAll(`.${NOTICE_SLOT_CLASS}`).forEach((element) => element.remove());
     };
-  }, [ref]);
+  }, []);
+
+  return slot;
 }
