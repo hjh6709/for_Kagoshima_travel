@@ -1,5 +1,5 @@
 .owner-frame {
-  grid-template-rows: 1fr;
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 .owner-frame .content {
@@ -1151,8 +1151,14 @@
   color: #ffffff;
 }
 
-.auth-hero-band .muted {
-  color: rgba(255, 255, 255, 0.78);
+.auth-hero-subtitle {
+  /* .muted를 쓰지 않는다: theme 레이어의 .muted가 레이어 순서상 이 규칙을
+     명시도와 무관하게 덮어써 히어로 부제가 밝은 배경용 회색(#6a6f76)이 됐다. */
+  color: var(--c-on-route-muted);
+  font-size: var(--type-supporting-size);
+  line-height: var(--type-supporting-line);
+  font-weight: var(--font-weight-body);
+  letter-spacing: 0;
 }
 
 .auth-hero-band .auth-product-link {

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { PlaceSearchSelection, SharedPlace } from "../../api/trips";
 import type { PlaceCategory } from "../../types/travel";
+import { useTrackedFormModel } from "../../shared/unsavedWork";
 
 // 장소 추가/수정 폼과 장소 목록 편집 상태를 모아 관리한다.
 export function usePlaceManageFormState() {
@@ -33,6 +34,32 @@ export function usePlaceManageFormState() {
   const [editingPlacePhone, setEditingPlacePhone] = useState("");
   const [placeEditError, setPlaceEditError] = useState("");
   const [placeEditSubmitting, setPlaceEditSubmitting] = useState(false);
+  const createModel = useTrackedFormModel([
+    newPlaceName,
+    newPlaceCategory,
+    newPlaceAddress,
+    newPlaceGoogleMapsURL,
+    newPlaceRecommendedReason,
+    newPlaceChineseName,
+    newPlaceChineseAddress,
+    newPlaceSubwayExit,
+    newPlaceTaxiPhrase,
+    newPlacePhone,
+    newPlaceSearchSelection,
+  ]);
+  const editModel = useTrackedFormModel([
+    editingPlaceID,
+    editingPlaceName,
+    editingPlaceCategory,
+    editingPlaceAddress,
+    editingPlaceGoogleMapsURL,
+    editingPlaceRecommendedReason,
+    editingPlaceChineseName,
+    editingPlaceChineseAddress,
+    editingPlaceSubwayExit,
+    editingPlaceTaxiPhrase,
+    editingPlacePhone,
+  ]);
 
   // 수정 폼을 닫을 때는 편집 대상과 입력값을 함께 비운다.
   function cancelPlaceEdit() {
@@ -49,6 +76,7 @@ export function usePlaceManageFormState() {
     setEditingPlacePhone("");
     setPlaceEditError("");
     setPlaceEditSubmitting(false);
+    editModel.markClean();
   }
 
   // 목록 카드의 수정 버튼을 누르면 현재 서버 장소 값을 편집 폼 초기값으로 복사한다.
@@ -65,6 +93,7 @@ export function usePlaceManageFormState() {
     setEditingPlaceTaxiPhrase(place.taxiPhrase ?? "");
     setEditingPlacePhone(place.phone ?? "");
     setPlaceEditError("");
+    editModel.markClean();
   }
 
   // 장소 입력값과 목록 편집 상태를 함께 초기화해 다른 여행의 삭제 상태가 섞이지 않게 한다.
@@ -85,6 +114,7 @@ export function usePlaceManageFormState() {
     setPlaceDeleteError("");
     setDeletingPlaceID("");
     cancelPlaceEdit();
+    createModel.markClean();
   }
 
   return {
@@ -148,5 +178,7 @@ export function usePlaceManageFormState() {
     cancelPlaceEdit,
     startPlaceEdit,
     resetPlaceManageForm,
+    markPlaceCreateSaved: createModel.markClean,
+    placeHasUnsavedChanges: createModel.isDirty || editModel.isDirty,
   };
 }

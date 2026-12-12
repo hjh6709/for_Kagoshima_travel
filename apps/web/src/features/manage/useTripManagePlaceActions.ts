@@ -52,6 +52,8 @@ type PlaceFormState = {
   setNewPlaceSearchSelection: Dispatch<SetStateAction<PlaceSearchSelection | null>>;
   setNewSchedulePlaceID: Dispatch<SetStateAction<string>>;
   setPlaceCreateError: Dispatch<SetStateAction<string>>;
+  /** 추가에 성공한 뒤 남겨 둔 값을 저장하지 않은 작업의 새 기준으로 삼는다. */
+  markPlaceCreateSaved: () => void;
   setPlaceCreateSubmitting: Dispatch<SetStateAction<boolean>>;
   setPlaceDeleteError: Dispatch<SetStateAction<string>>;
 };
@@ -130,6 +132,7 @@ export function useTripManagePlaceActions({
       placeForm.setNewPlacePhone("");
       placeForm.setNewPlaceSearchSelection(null);
       placeForm.setPlaceCreateError("");
+      placeForm.markPlaceCreateSaved();
     } catch (error) {
       handleManageApiError(error, {
         clearOwnerSession,

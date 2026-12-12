@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTrackedFormModel } from "../../shared/unsavedWork";
 
 type EditableTrip = {
   title: string;
@@ -23,6 +24,17 @@ export function useTripEditFormState() {
   const [tripEditEmergencyContactPhone, setTripEditEmergencyContactPhone] = useState("");
   const [tripEditError, setTripEditError] = useState("");
   const [tripEditSubmitting, setTripEditSubmitting] = useState(false);
+  // 기준값은 서버 값으로 채운 시점(fill)이나 비운 시점(reset)이다. 저장에 성공하면 갱신된 여행으로 다시 채워진다.
+  const editModel = useTrackedFormModel([
+    tripEditTitle,
+    tripEditStartDate,
+    tripEditEndDate,
+    tripEditTravelers,
+    tripEditDestinationCountry,
+    tripEditMemo,
+    tripEditEmergencyContactName,
+    tripEditEmergencyContactPhone,
+  ]);
 
   // 선택 여행이 없을 때 수정 폼에 이전 여행 정보가 남지 않도록 비운다.
   function resetTripEditForm() {
@@ -35,6 +47,7 @@ export function useTripEditFormState() {
     setTripEditEmergencyContactName("");
     setTripEditEmergencyContactPhone("");
     setTripEditError("");
+    editModel.markClean();
   }
 
   // 여행을 선택하면 서버에서 받은 최신 기본 정보를 수정 폼의 초기값으로 채운다.
@@ -48,6 +61,7 @@ export function useTripEditFormState() {
     setTripEditEmergencyContactName(trip.emergencyContactName ?? "");
     setTripEditEmergencyContactPhone(trip.emergencyContactPhone ?? "");
     setTripEditError("");
+    editModel.markClean();
   }
 
   return {
@@ -73,5 +87,6 @@ export function useTripEditFormState() {
     setTripEditSubmitting,
     resetTripEditForm,
     fillTripEditForm,
+    tripEditHasUnsavedChanges: editModel.isDirty,
   };
 }

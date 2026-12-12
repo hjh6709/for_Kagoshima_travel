@@ -46,6 +46,7 @@ type UseTripManageDetailDataParams = {
     setNewScheduleTitle: Dispatch<SetStateAction<string>>;
     setNewScheduleTransportMemo: Dispatch<SetStateAction<string>>;
     setScheduleCreateError: Dispatch<SetStateAction<string>>;
+    markScheduleCreateSaved: () => void;
     setScheduleCreateSubmitting: Dispatch<SetStateAction<boolean>>;
     setScheduleDeleteError: Dispatch<SetStateAction<string>>;
     setScheduleEditError: Dispatch<SetStateAction<string>>;
@@ -90,6 +91,7 @@ type UseTripManageDetailDataParams = {
     setNewPlaceSearchSelection: Dispatch<SetStateAction<PlaceSearchSelection | null>>;
     setNewSchedulePlaceID: Dispatch<SetStateAction<string>>;
     setPlaceCreateError: Dispatch<SetStateAction<string>>;
+    markPlaceCreateSaved: () => void;
     setPlaceCreateSubmitting: Dispatch<SetStateAction<boolean>>;
     setPlaceDeleteError: Dispatch<SetStateAction<string>>;
   };
@@ -120,6 +122,7 @@ type UseTripManageDetailDataParams = {
     editingFlightMemo: string;
     editingFlightNumber: string;
     setFlightCreateError: Dispatch<SetStateAction<string>>;
+    markFlightCreateSaved: () => void;
     setFlightCreateSubmitting: Dispatch<SetStateAction<boolean>>;
     setDeletingFlightID: Dispatch<SetStateAction<string>>;
     setFlightDeleteError: Dispatch<SetStateAction<string>>;

@@ -38,6 +38,8 @@ type ScheduleFormState = {
   setNewScheduleTitle: Dispatch<SetStateAction<string>>;
   setNewScheduleTransportMemo: Dispatch<SetStateAction<string>>;
   setScheduleCreateError: Dispatch<SetStateAction<string>>;
+  /** 추가에 성공한 뒤 남겨 둔 값을 저장하지 않은 작업의 새 기준으로 삼는다. */
+  markScheduleCreateSaved: () => void;
   setScheduleCreateSubmitting: Dispatch<SetStateAction<boolean>>;
   setScheduleDeleteError: Dispatch<SetStateAction<string>>;
 };
@@ -104,6 +106,7 @@ export function useTripManageScheduleActions({
       scheduleForm.setNewScheduleTransportMemo("");
       scheduleForm.setNewScheduleGuideMemo("");
       scheduleForm.setScheduleCreateError("");
+      scheduleForm.markScheduleCreateSaved();
     } catch (error) {
       handleManageApiError(error, {
         clearOwnerSession,

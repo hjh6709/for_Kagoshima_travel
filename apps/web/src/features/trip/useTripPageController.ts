@@ -22,6 +22,7 @@ import {
 import type { ChecklistItem } from "../../types/travel";
 import type { TripPageProps } from "./tripPageTypes";
 import { useTripViewNavigation } from "./useTripViewNavigation";
+import { useTrackedFormModel } from "../../shared/unsavedWork";
 import { deriveHomeChecklist } from "./ownerTripAdapter";
 import {
   getOrderedSchedulesForDate,
@@ -58,6 +59,7 @@ export function useTripPageController(): TripPageProps {
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
   const [newChecklistCategory, setNewChecklistCategory] = useState<ChecklistCategory>("before");
   const [newChecklistDate, setNewChecklistDate] = useState("");
+  const checklistAddModel = useTrackedFormModel([newChecklistTitle, newChecklistCategory, newChecklistDate]);
   const [completedSchedules, setCompletedSchedules] = useState<Record<string, boolean>>(getSavedScheduleCompletions);
   const [scheduleOrderByDate, setScheduleOrderByDate] = useState<ScheduleOrderByDate>(getSavedScheduleOrder);
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>(getSavedChecklistCompletions);
@@ -150,6 +152,8 @@ export function useTripPageController(): TripPageProps {
     };
     saveCustomChecklist([...customChecklistItems, nextItem]);
     setNewChecklistTitle("");
+    // 저장 뒤 남긴 종류·날짜를 새 기준으로 삼는다.
+    checklistAddModel.markClean();
   }
 
   function removeCustomChecklistItem(id: string) {

@@ -100,7 +100,7 @@ textarea[aria-invalid="true"] {
   border-radius: var(--radius-sheet);
   box-shadow: var(--shadow-frame);
   display: grid;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: minmax(0, 1fr) auto auto;
   overflow: hidden;
 }
 

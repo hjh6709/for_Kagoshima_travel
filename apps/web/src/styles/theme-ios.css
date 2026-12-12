@@ -11,8 +11,13 @@
   background: radial-gradient(120% 90% at 50% 0%, #f3f0ea 0%, #e4dfd7 100%);
 }
 
+:root {
+  /* 폰 프레임 폭. 하단 알림 폭도 이 값을 넘지 않는다(feedback.css). */
+  --app-frame-width: 390px;
+}
+
 .phone-frame {
-  width: min(100%, 390px);
+  width: min(100%, var(--app-frame-width));
   border: 0;
   border-radius: var(--radius-frame);
   box-shadow: var(--shadow-frame), 0 0 0 10px #17181c, 0 0 0 11px #33353c;

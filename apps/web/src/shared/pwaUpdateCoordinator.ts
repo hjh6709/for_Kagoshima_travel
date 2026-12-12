@@ -1,10 +1,6 @@
-type UpdateServiceWorker = (reloadPage?: boolean) => Promise<void>;
-
-type CoordinatePwaUpdateOptions = {
+type UpdateSafetyChecks = {
   hasPendingMutation: () => boolean;
   hasUnsavedFormChanges: () => boolean;
-  onBlocked: () => void;
-  updateServiceWorker: UpdateServiceWorker;
 };
 
 function snapshotForm(form: HTMLFormElement) {
@@ -40,7 +36,8 @@ export function createPwaFormChangeTracker(root: Document = document) {
   const captureInitialSnapshot = (event: FocusEvent) => {
     const control = event.target;
     if (!(control instanceof Element)) return;
-    const form = control.closest("form");
+    // 모델이 dirty를 소유하는 폼은 추적하지 않는다. 모델이 없는 폼만 data-unsaved-fallback으로 표시해 맡긴다.
+    const form = control.closest<HTMLFormElement>("form[data-unsaved-fallback]");
     if (form && !initialSnapshots.has(form)) {
       initialSnapshots.set(form, snapshotForm(form));
     }
@@ -48,7 +45,7 @@ export function createPwaFormChangeTracker(root: Document = document) {
 
   const refreshAfterReset = (event: Event) => {
     const form = event.target;
-    if (!(form instanceof HTMLFormElement)) return;
+    if (!(form instanceof HTMLFormElement) || !form.hasAttribute("data-unsaved-fallback")) return;
     window.setTimeout(() => initialSnapshots.set(form, snapshotForm(form)), 0);
   };
 
@@ -74,16 +71,10 @@ export function createPwaFormChangeTracker(root: Document = document) {
   };
 }
 
-export function coordinatePwaUpdate({
-  hasPendingMutation,
-  hasUnsavedFormChanges,
-  onBlocked,
-  updateServiceWorker,
-}: CoordinatePwaUpdateOptions) {
-  if (hasUnsavedFormChanges() || hasPendingMutation()) {
-    onBlocked();
-    return;
-  }
-
-  void updateServiceWorker(true);
+/**
+ * 지금 새 버전을 적용해도 저장하지 않은 입력이나 진행 중인 요청을 잃지 않는가.
+ * 자동 적용, 사용자가 누르는 수동 적용, 새 버전이 제어를 시작한 뒤의 실제 재로드가 모두 같은 기준을 쓴다.
+ */
+export function isPwaUpdateSafe({ hasPendingMutation, hasUnsavedFormChanges }: UpdateSafetyChecks) {
+  return !hasUnsavedFormChanges() && !hasPendingMutation();
 }
