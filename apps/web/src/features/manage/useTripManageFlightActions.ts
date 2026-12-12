@@ -38,6 +38,8 @@ type FlightFormState = {
   editingFlightMemo: string;
   editingFlightNumber: string;
   setFlightCreateError: Dispatch<SetStateAction<string>>;
+  /** 추가에 성공한 뒤 남겨 둔 값(방향·날짜)을 저장하지 않은 작업의 새 기준으로 삼는다. */
+  markFlightCreateSaved: () => void;
   setFlightCreateSubmitting: Dispatch<SetStateAction<boolean>>;
   setDeletingFlightID: Dispatch<SetStateAction<string>>;
   setFlightDeleteError: Dispatch<SetStateAction<string>>;
@@ -131,6 +133,7 @@ export function useTripManageFlightActions({
       flightForm.setNewFlightArrivalTime("");
       flightForm.setNewFlightMemo("");
       flightForm.setFlightCreateError("");
+      flightForm.markFlightCreateSaved();
     } catch (error) {
       handleManageApiError(error, {
         clearOwnerSession,

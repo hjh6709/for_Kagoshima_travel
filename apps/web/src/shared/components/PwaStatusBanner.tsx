@@ -6,6 +6,7 @@ import {
   consumeOfflineReady,
   dismissPwaRegisterError,
   dismissPwaUpdate,
+  reloadForPwaUpdate,
   getPwaSnapshot,
   requestPwaUpdate,
   subscribePwaSnapshot,
@@ -67,7 +68,28 @@ const UPDATE_MESSAGES = {
   failed: "업데이트를 적용하지 못했습니다. 잠시 후 다시 시도해 주세요.",
 } as const;
 
+// 새 버전이 이미 이 페이지를 제어하지만 문서는 이전 코드인 상태. 재로드는 작업을 마친 뒤에만 한다.
+const RELOAD_MESSAGES = {
+  default: "새로고침하면 최신 버전이 적용됩니다.",
+  blocked: "저장하지 않은 입력이나 진행 중인 요청이 남아 있어 새로고침하지 않았습니다. 저장하거나 취소한 뒤 다시 눌러 주세요.",
+} as const;
+
 function createUpdateNotice(snapshot: PwaSnapshot): StatusNotice {
+  if (snapshot.update === "reload-pending") {
+    const blocked = snapshot.updateNote === "blocked";
+    return {
+      kind: "update",
+      toast: {
+        id: "update-ready",
+        type: blocked ? "warning" : "info",
+        title: "새 버전이 준비됐습니다",
+        message: blocked ? RELOAD_MESSAGES.blocked : RELOAD_MESSAGES.default,
+      },
+      duration: 0,
+      actionLabel: "새로고침",
+      onAction: reloadForPwaUpdate,
+    };
+  }
   const applying = snapshot.update === "applying";
   const message = applying
     ? UPDATE_MESSAGES.applying

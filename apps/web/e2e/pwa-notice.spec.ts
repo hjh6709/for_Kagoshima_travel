@@ -181,6 +181,34 @@ async function closeSheet(sheet: Locator) {
   await expect(sheet).toBeHidden();
 }
 
+
+/** 이미 서비스 워커가 제어하는 상태로 /manage를 다시 연다(재방문). 이때 업데이트는 onNeedReload 경로로 재로드된다. */
+async function openControlledManage(page: Page, context: BrowserContext) {
+  await openManage(page, context);
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await page.reload();
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+}
+
+function countDocumentLoads(page: Page) {
+  const counter = { loads: 0 };
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) counter.loads += 1;
+  });
+  return counter;
+}
+
+async function chooseTripDate(page: Page) {
+  const date = page.locator(".date-range-trigger");
+  const sheet = await openDateSheet(page);
+  await sheet.locator(".date-range-calendar-cell:not(.empty)").nth(14).click();
+  await sheet.locator(".date-range-calendar-actions .primary-button").click();
+  await expect(date).not.toHaveText("여행 날짜를 선택하세요");
+  return (await date.textContent())!.trim();
+}
+
+const BLOCKED_TEXT = /저장하지 않은 입력이나 진행 중인 요청이 남아 있어/;
+
 test.describe("알림이 떠 있는 동안의 레이아웃과 조작", () => {
   test("알림은 본문·하단 탭과 겹치지 않고 프레임 안에 머문다", async ({ page, context }) => {
     await openShare(page, context);
@@ -594,26 +622,126 @@ test.describe("상태 전환 중의 동작 (B1–B4)", () => {
     expect(await hasWaitingWorker(page)).toBe(true);
     await expect(title).toHaveValue(draft);
 
-    // 입력을 처음 상태로 되돌리면 안전하다. 적용 후 "대기 워커 제거 또는 문서 재로드"를 구분해 기록한다.
+    // 입력을 처음 상태로 되돌리면 안전하다. 완료는 대기 워커가 사라진 것이 아니라 실제 문서 재로드로 판정한다.
     await title.fill("");
     await mouseClick(page, action);
-    const outcome = await expect
-      .poll(
-        async () => {
-          if (documentLoads > loadsBefore) return "reloaded";
-          try {
-            return (await hasWaitingWorker(page)) ? "waiting" : "activated";
-          } catch (error) {
-            // 평가 도중 문서가 바뀐 경우에만 재로드로 본다. 그 밖의 오류는 그대로 실패시킨다.
-            if (documentLoads > loadsBefore) return "reloaded";
-            throw error;
-          }
-        },
-        { timeout: 8000 },
-      )
-      .not.toBe("waiting");
-    void outcome;
+    await expect.poll(() => documentLoads - loadsBefore, { timeout: 8000, message: "실제 문서 재로드" }).toBe(1);
+    await page.waitForLoadState("load");
+    expect(await hasWaitingWorker(page), "새 버전이 활성화되어 대기 워커가 없다").toBe(false);
+    expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+    await expect(page.getByPlaceholder("예: 상하이 가족 여행")).toHaveValue("");
     console.log(`B4_UPDATE_OUTCOME documentLoads=${documentLoads - loadsBefore}`);
+  });
+});
+
+test.describe("업데이트 안전 (C1–C3): 저장하지 않은 작업은 실제 재로드로 잃지 않는다", () => {
+  test.beforeEach(({}, testInfo) => {
+    test.skip(!FULL_SUITE_PROJECTS.has(testInfo.project.name), "대표 뷰포트에서만 실행");
+  });
+
+  test("C1: 이미 제어 중인 문서에서 제목을 되돌리고 날짜만 남은 입력은 수동 업데이트를 막고 재로드하지 않는다", async ({ page, context }) => {
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    const title = page.getByPlaceholder("예: 상하이 가족 여행");
+    await title.fill("합성 검수 입력");
+    await publishWaitingWorker(page);
+    const action = page.getByRole("button", { name: UPDATE_ACTION });
+    await expect(action).toBeVisible();
+
+    const chosen = await chooseTripDate(page);
+    await title.fill("");
+    await mouseClick(page, action);
+    await expect(page.getByText(BLOCKED_TEXT)).toBeVisible();
+    await page.waitForTimeout(2500);
+    expect(loads.loads, "문서가 다시 로드되지 않았다").toBe(0);
+    expect(await hasWaitingWorker(page), "적용하지 않았으므로 대기 워커가 그대로다").toBe(true);
+    await expect(page.locator(".date-range-trigger")).toHaveText(chosen);
+    await expect(action).toBeEnabled();
+  });
+
+  test("C1: 텍스트 입력 없이 날짜만 고른 상태에서도 자동 적용과 수동 적용이 모두 멈춘다", async ({ page, context }) => {
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    const chosen = await chooseTripDate(page);
+    await publishWaitingWorker(page);
+    const action = page.getByRole("button", { name: UPDATE_ACTION });
+    await expect(action, "자동 적용이 보류되어 안내가 남는다").toBeVisible();
+    await page.waitForTimeout(1500);
+    expect(loads.loads).toBe(0);
+    expect(await hasWaitingWorker(page)).toBe(true);
+
+    await mouseClick(page, action);
+    await expect(page.getByText(BLOCKED_TEXT)).toBeVisible();
+    await page.waitForTimeout(1500);
+    expect(loads.loads).toBe(0);
+    expect(await hasWaitingWorker(page)).toBe(true);
+    await expect(page.locator(".date-range-trigger")).toHaveText(chosen);
+  });
+
+  test("C1: 저장에 실패한 입력은 그대로 남고 업데이트를 막는다", async ({ page, context }) => {
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    await page.route("**/api/trips", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({
+            status: 500,
+            headers: { "access-control-allow-origin": harness.origin, "access-control-allow-credentials": "true", "content-type": "application/json" },
+            body: JSON.stringify({ message: "fixture failure" }),
+          })
+        : route.fallback(),
+    );
+    const title = page.getByPlaceholder("예: 상하이 가족 여행");
+    await title.fill("저장 실패 합성 여행");
+    await page.getByLabel("목적지 국가").selectOption("JP");
+    const chosen = await chooseTripDate(page);
+    await page.locator("form").filter({ has: title }).locator('button[type="submit"]').click();
+    await expect(page.locator(".form-error[role=alert]"), "저장 실패가 폼에 표시된다").toBeVisible();
+
+    await publishWaitingWorker(page);
+    const action = page.getByRole("button", { name: UPDATE_ACTION });
+    await expect(action).toBeVisible();
+    await mouseClick(page, action);
+    await expect(page.getByText(BLOCKED_TEXT)).toBeVisible();
+    await page.waitForTimeout(1500);
+    expect(loads.loads).toBe(0);
+    expect(await hasWaitingWorker(page)).toBe(true);
+    await expect(title).toHaveValue("저장 실패 합성 여행");
+    await expect(page.locator(".date-range-trigger")).toHaveText(chosen);
+  });
+
+  test("깨끗해진 뒤 누른 수동 업데이트는 제어 중인 문서를 실제로 한 번 재로드해 새 버전을 적용한다(onNeedReload 경로)", async ({ page, context }) => {
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    const title = page.getByPlaceholder("예: 상하이 가족 여행");
+    await title.fill("잠시 쓴 제목");
+    await publishWaitingWorker(page);
+    const action = page.getByRole("button", { name: UPDATE_ACTION });
+    await expect(action).toBeVisible();
+    await page.waitForTimeout(1000);
+    expect(loads.loads, "입력이 있는 동안 자동 적용이 재로드하지 않았다").toBe(0);
+
+    // 되돌린 입력은 저장하지 않은 작업이 아니다.
+    await title.fill("");
+    await mouseClick(page, action);
+    await expect.poll(() => loads.loads, { timeout: 8000, message: "실제 문서 재로드" }).toBe(1);
+    await page.waitForLoadState("load");
+    await page.waitForTimeout(1000);
+    expect(loads.loads, "재로드는 한 번만 일어난다").toBe(1);
+    expect(await hasWaitingWorker(page)).toBe(false);
+    expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+    await expect(page.getByRole("button", { name: UPDATE_ACTION })).toHaveCount(0);
+  });
+
+  test("깨끗한 상태에서는 자동 적용도 같은 경로로 한 번만 재로드한다", async ({ page, context }) => {
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    harness.setWorkerRevision(1);
+    await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+    await expect.poll(() => loads.loads, { timeout: 8000, message: "실제 문서 재로드" }).toBe(1);
+    await page.waitForLoadState("load");
+    await page.waitForTimeout(1000);
+    expect(loads.loads).toBe(1);
+    expect(await hasWaitingWorker(page)).toBe(false);
   });
 });
 

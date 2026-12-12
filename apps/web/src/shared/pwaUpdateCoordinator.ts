@@ -1,10 +1,6 @@
-type UpdateServiceWorker = (reloadPage?: boolean) => Promise<void>;
-
-type CoordinatePwaUpdateOptions = {
+type UpdateSafetyChecks = {
   hasPendingMutation: () => boolean;
   hasUnsavedFormChanges: () => boolean;
-  onBlocked: () => void;
-  updateServiceWorker: UpdateServiceWorker;
 };
 
 function snapshotForm(form: HTMLFormElement) {
@@ -74,26 +70,10 @@ export function createPwaFormChangeTracker(root: Document = document) {
   };
 }
 
-type UpdateSafetyChecks = Pick<CoordinatePwaUpdateOptions, "hasPendingMutation" | "hasUnsavedFormChanges">;
-
 /**
  * 지금 새 버전을 적용해도 저장하지 않은 입력이나 진행 중인 요청을 잃지 않는가.
- * 자동 적용(coordinatePwaUpdate)과 사용자가 누르는 수동 적용이 같은 기준을 쓴다.
+ * 자동 적용, 사용자가 누르는 수동 적용, 새 버전이 제어를 시작한 뒤의 실제 재로드가 모두 같은 기준을 쓴다.
  */
 export function isPwaUpdateSafe({ hasPendingMutation, hasUnsavedFormChanges }: UpdateSafetyChecks) {
   return !hasUnsavedFormChanges() && !hasPendingMutation();
-}
-
-export function coordinatePwaUpdate({
-  hasPendingMutation,
-  hasUnsavedFormChanges,
-  onBlocked,
-  updateServiceWorker,
-}: CoordinatePwaUpdateOptions) {
-  if (!isPwaUpdateSafe({ hasPendingMutation, hasUnsavedFormChanges })) {
-    onBlocked();
-    return;
-  }
-
-  void updateServiceWorker(true);
 }

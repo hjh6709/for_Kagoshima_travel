@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { SharedSchedule } from "../../api/trips";
 import type { ScheduleItem } from "../../types/travel";
+import { useTrackedFormModel } from "../../shared/unsavedWork";
 
 // 일정 추가 폼과 일정 목록 편집 상태를 모아 관리한다.
 export function useScheduleManageFormState() {
@@ -26,6 +27,26 @@ export function useScheduleManageFormState() {
   const [editingScheduleGuideMemo, setEditingScheduleGuideMemo] = useState("");
   const [scheduleEditError, setScheduleEditError] = useState("");
   const [scheduleEditSubmitting, setScheduleEditSubmitting] = useState(false);
+  // 추가 폼과 수정 폼은 기준 시점이 달라 따로 판정한다. 한쪽을 초기화해도 다른 쪽 입력은 그대로 남는다.
+  const createModel = useTrackedFormModel([
+    newScheduleDate,
+    newScheduleTime,
+    newScheduleType,
+    newScheduleTitle,
+    newSchedulePlaceID,
+    newScheduleTransportMemo,
+    newScheduleGuideMemo,
+  ]);
+  const editModel = useTrackedFormModel([
+    editingScheduleID,
+    editingScheduleDate,
+    editingScheduleTime,
+    editingScheduleType,
+    editingScheduleTitle,
+    editingSchedulePlaceID,
+    editingScheduleTransportMemo,
+    editingScheduleGuideMemo,
+  ]);
 
   // 수정 폼을 닫을 때는 편집 대상과 입력값을 함께 비운다.
   function cancelScheduleEdit() {
@@ -39,6 +60,7 @@ export function useScheduleManageFormState() {
     setEditingScheduleGuideMemo("");
     setScheduleEditError("");
     setScheduleEditSubmitting(false);
+    editModel.markClean();
   }
 
   // 목록 카드의 수정 버튼을 누르면 현재 서버 일정 값을 편집 폼 초기값으로 복사한다.
@@ -52,6 +74,7 @@ export function useScheduleManageFormState() {
     setEditingScheduleTransportMemo(schedule.transportMemo ?? "");
     setEditingScheduleGuideMemo(schedule.guideMemo ?? "");
     setScheduleEditError("");
+    editModel.markClean();
   }
 
   // 선택 여행이 없거나 닫혔을 때는 일정 입력과 편집 모드를 완전히 초기화한다.
@@ -68,6 +91,7 @@ export function useScheduleManageFormState() {
     setScheduleDeleteError("");
     setDeletingScheduleID("");
     cancelScheduleEdit();
+    createModel.markClean();
   }
 
   // 새 여행을 선택하면 일정 추가 날짜는 여행 시작일로 맞추고 나머지 입력값은 비운다.
@@ -84,6 +108,7 @@ export function useScheduleManageFormState() {
     setScheduleDeleteError("");
     setDeletingScheduleID("");
     cancelScheduleEdit();
+    createModel.markClean();
   }
 
   return {
@@ -134,5 +159,8 @@ export function useScheduleManageFormState() {
     startScheduleEdit,
     resetScheduleManageForm,
     prepareScheduleManageForm,
+    // 추가에 성공해 일부 입력만 비운 뒤 남은 값(날짜·종류)을 새 기준으로 삼는다.
+    markScheduleCreateSaved: createModel.markClean,
+    scheduleHasUnsavedChanges: createModel.isDirty || editModel.isDirty,
   };
 }

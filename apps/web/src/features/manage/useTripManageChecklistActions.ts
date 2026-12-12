@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTrackedFormModel } from "../../shared/unsavedWork";
 import {
   createChecklistItem,
   deleteChecklistItem,
@@ -29,11 +30,14 @@ export function useTripManageChecklistActions({
   const [newChecklistCategory, setNewChecklistCategory] = useState<"before" | "airport" | "daily" | "return">("before");
   const [newChecklistDate, setNewChecklistDate] = useState("");
   const [checklistSubmitting, setChecklistSubmitting] = useState(false);
+  const createModel = useTrackedFormModel([newChecklistTitle, newChecklistCategory, newChecklistDate]);
+  const { markClean: markChecklistCreateClean } = createModel;
 
   useEffect(() => {
     setNewChecklistTitle("");
     setNewChecklistDate("");
-  }, [tripID]);
+    markChecklistCreateClean();
+  }, [tripID, markChecklistCreateClean]);
 
   // 여행 정보 또는 토큰 세션이 변경되면, 연결된 체크리스트 리스트를 백엔드 서버로부터 가져옵니다.
   useEffect(() => {
@@ -95,6 +99,7 @@ export function useTripManageChecklistActions({
       setChecklistItems((prev) => [...prev, newItem]);
       setNewChecklistTitle("");
       setChecklistError("");
+      markChecklistCreateClean();
     } catch (error) {
       handleManageApiError(error, {
         clearOwnerSession,

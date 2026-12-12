@@ -338,161 +338,256 @@ describe("PwaStatusBanner", () => {
   });
 
   describe("업데이트 적용 수명", () => {
-    let worker: { listeners: Map<string, () => void>; waiting: unknown } | null = null;
-
-    function installServiceWorker(waiting: unknown) {
-      worker = { listeners: new Map(), waiting };
-      Object.defineProperty(navigator, "serviceWorker", {
-        configurable: true,
-        value: {
-          getRegistration: async () => ({ waiting: worker!.waiting }),
-          addEventListener: (name: string, listener: () => void) => worker!.listeners.set(name, listener),
-          removeEventListener: (name: string) => worker!.listeners.delete(name),
-        },
-      });
+    // workbox-window 7.4 + vite-plugin-pwa 1.3(prompt)의 실제 순서를 흉내 낸다:
+    // 핸들러는 skipWaiting 메시지를 보낸 뒤 바로 반환하고, 대상 워커가 activated가 되어 controller가 바뀌는 것은 그 뒤다.
+    type FakeWorker = EventTarget & { state: string };
+    function worker(state: string): FakeWorker {
+      return Object.assign(new EventTarget(), { state });
     }
+    function installServiceWorker() {
+      const previous = worker("activated");
+      const target = worker("installed");
+      const container = Object.assign(new EventTarget(), {
+        controller: previous as FakeWorker | null,
+        getRegistration: async () => registration as unknown,
+      });
+      let registration: { waiting: FakeWorker | null; active: FakeWorker } = { waiting: target, active: previous };
+      Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
+      return {
+        target,
+        previous,
+        container,
+        takeControl(next: FakeWorker = target) {
+          next.state = "activated";
+          registration = { waiting: null, active: next };
+          container.controller = next;
+          act(() => {
+            next.dispatchEvent(new Event("statechange"));
+            container.dispatchEvent(new Event("controllerchange"));
+          });
+        },
+        loseController() {
+          container.controller = null;
+          act(() => {
+            container.dispatchEvent(new Event("controllerchange"));
+          });
+        },
+        supersede() {
+          target.state = "redundant";
+          registration = { waiting: null, active: previous };
+          act(() => {
+            target.dispatchEvent(new Event("statechange"));
+          });
+        },
+        dropWaiting() {
+          registration = { waiting: null, active: previous };
+        },
+        stallLookup() {
+          const pending: Array<() => void> = [];
+          container.getRegistration = () => new Promise((resolve) => pending.push(() => resolve(registration)));
+          return {
+            releaseAll: () => pending.splice(0).forEach((release) => release()),
+            restore: () => {
+              container.getRegistration = async () => registration as unknown;
+            },
+          };
+        },
+      };
+    }
+
+    let sw: ReturnType<typeof installServiceWorker>;
+    let reload: ReturnType<typeof vi.fn<() => void>>;
+
+    beforeEach(() => {
+      sw = installServiceWorker();
+      reload = vi.fn<() => void>();
+    });
 
     afterEach(() => {
       Reflect.deleteProperty(navigator, "serviceWorker");
-      worker = null;
     });
 
-    async function click() {
-      await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: UPDATE }));
-      });
+    async function setupUpdate(safe: () => boolean = () => true, apply = vi.fn().mockResolvedValue(undefined)) {
+      const modules = await setup();
+      modules.setPwaUpdateHandler(apply, safe, { reload });
+      act(() => modules.publishPwaStatus("update-ready"));
+      return { ...modules, apply };
     }
 
-    it("안전하면 적용을 요청하고, 활성화 증거가 없으면 완료로 보지 않아 다시 시도할 수 있다", async () => {
-      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
-      const apply = vi.fn().mockResolvedValue(undefined);
-      setPwaUpdateHandler(apply, () => true);
-      act(() => publishPwaStatus("update-ready"));
+    async function click(name = UPDATE) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+      });
+      await flush();
+    }
 
+    it("C2: 핸들러가 반환해도 대상이 제어하기 전까지 같은 시도를 유지한다(반복 클릭·재마운트·자동 요청 모두 한 번)", async () => {
+      const { apply, requestPwaUpdate, PwaStatusBanner } = await setupUpdate();
       await click();
       expect(apply).toHaveBeenCalledTimes(1);
       expect(apply).toHaveBeenCalledWith(true);
-      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
-
-      await click();
-      expect(apply).toHaveBeenCalledTimes(2);
-    });
-
-    it("요청을 처리하는 동안에는 버튼이 잠기고 반복 클릭은 요청을 한 번만 보낸다", async () => {
-      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
-      let finish!: () => void;
-      const apply = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
-      setPwaUpdateHandler(apply);
-      act(() => publishPwaStatus("update-ready"));
-
-      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
-      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
       expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
       expect(screen.getByText("새 버전을 적용하는 중입니다.")).toBeInTheDocument();
-      expect(apply).toHaveBeenCalledTimes(1);
 
-      await act(async () => finish());
-      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
-    });
-
-    it("적용이 실패하면 실패를 알리고 다시 시도할 수 있으며, 다시 마운트해도 시도 이력을 잃지 않는다", async () => {
-      const { publishPwaStatus, setPwaUpdateHandler, PwaStatusBanner } = await setup();
-      const apply = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue(undefined);
-      setPwaUpdateHandler(apply);
-      act(() => publishPwaStatus("update-ready"));
-
-      await click();
-      expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
-
+      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
       cleanup();
       render(<PwaStatusBanner />);
       await flush();
-      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
-
-      await click();
-      expect(apply).toHaveBeenCalledTimes(2);
-      expect(screen.queryByText(/업데이트를 적용하지 못했습니다/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+      await act(async () => {
+        await requestPwaUpdate({ source: "auto" });
+      });
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(reload).not.toHaveBeenCalled();
     });
 
-    it("끝나지 않는 요청은 제한 시간 뒤 실패로 보고 다시 시도할 수 있다", async () => {
-      vi.useFakeTimers();
-      const { publishPwaStatus, setPwaUpdateHandler, PWA_UPDATE_TIMEOUT_MS } = await setup();
-      const apply = vi.fn(() => new Promise<void>(() => {}));
-      setPwaUpdateHandler(apply);
-      act(() => publishPwaStatus("update-ready"));
+    it("대상 워커가 이 페이지를 제어하면 안전을 다시 확인하고 실제 재로드를 한 번 요청한다", async () => {
+      await setupUpdate();
+      await click();
+      sw.takeControl();
+      await flush();
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
 
-      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
+    it("시도 중에 저장하지 않은 작업이 생기면 제어가 넘어와도 재로드하지 않고, 마친 뒤 누른 새로고침만 재로드한다", async () => {
+      let safe = true;
+      await setupUpdate(() => safe);
+      await click();
+      safe = false;
+      sw.takeControl();
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+      expect(screen.getByText(/새로고침하지 않았습니다/)).toBeInTheDocument();
+
+      await click("새로고침");
+      expect(reload).not.toHaveBeenCalled();
+      safe = true;
+      await click("새로고침");
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("C3: null controller의 controllerchange는 활성화가 아니며, 전체 제한 시간 뒤 실패로 다시 시도할 수 있다", async () => {
+      vi.useFakeTimers();
+      const { apply, PWA_UPDATE_TIMEOUT_MS } = await setupUpdate();
+      await click();
+      sw.loseController();
+      await flush();
       expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+      expect(reload).not.toHaveBeenCalled();
+
       await act(async () => {
         vi.advanceTimersByTime(PWA_UPDATE_TIMEOUT_MS + 1);
       });
       expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+      await click();
+      expect(apply).toHaveBeenCalledTimes(2);
     });
 
-    it("B4: 끝나지 않은 시도 뒤 다시 마운트해도 재시도 행동이 남는다", async () => {
-      const { publishPwaStatus, setPwaUpdateHandler, PwaStatusBanner } = await setup();
-      const interrupted = vi.fn(async () => {});
-      setPwaUpdateHandler(interrupted);
-      act(() => publishPwaStatus("update-ready"));
+    it("C3: 대상이 아닌 워커가 제어해도 활성화가 아니다", async () => {
+      vi.useFakeTimers();
+      await setupUpdate();
       await click();
+      sw.takeControl(worker("activated"));
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+    });
+
+    it("C3: 대기 워커가 없고 기존 워커가 그대로면 완료가 아니라 실패다", async () => {
+      sw.dropWaiting();
+      await setupUpdate();
+      await click();
+      expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it("대상이 더 새 워커로 대체되면(redundant) 실패로 끝나고 새 업데이트 이벤트로 다시 안내한다", async () => {
+      const { publishPwaStatus } = await setupUpdate();
+      await click();
+      sw.supersede();
+      await flush();
+      expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
+      act(() => publishPwaStatus("update-ready"));
+      expect(screen.queryByText(/업데이트를 적용하지 못했습니다/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+    });
+
+    it("C3: 등록 조회가 멈춰도 제한 시간 뒤 다시 시도할 수 있고, 늦게 끝난 이전 조회는 새 시도를 바꾸지 않는다", async () => {
+      vi.useFakeTimers();
+      const stalled = sw.stallLookup();
+      const { apply, PWA_UPDATE_TIMEOUT_MS } = await setupUpdate();
+      await click();
+      await act(async () => {
+        vi.advanceTimersByTime(PWA_UPDATE_TIMEOUT_MS + 1);
+      });
+      expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
+
+      stalled.restore();
+      await click();
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+      stalled.releaseAll();
+      await flush();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+      expect(screen.queryByText(/업데이트를 적용하지 못했습니다/)).not.toBeInTheDocument();
+      sw.takeControl();
+      await flush();
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("메시지 전송이 실패하면 실패를 알리고, 다시 마운트해도 재시도 행동이 남는다", async () => {
+      const apply = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue(undefined);
+      const { PwaStatusBanner } = await setupUpdate(() => true, apply);
+      await click();
+      expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
 
       cleanup();
       render(<PwaStatusBanner />);
       await flush();
       expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
-    });
-
-    it("대기 중인 워커가 사라졌다는 실제 증거가 있어야 완료로 본다", async () => {
-      installServiceWorker(null);
-      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
-      setPwaUpdateHandler(vi.fn().mockResolvedValue(undefined));
-      act(() => publishPwaStatus("update-ready"));
-
       await click();
-      expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/업데이트를 적용하지 못했습니다/)).not.toBeInTheDocument();
     });
 
-    it("대기 중인 워커가 그대로면 완료가 아니다", async () => {
-      installServiceWorker({});
-      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
-      setPwaUpdateHandler(vi.fn().mockResolvedValue(undefined));
-      act(() => publishPwaStatus("update-ready"));
-
+    it("제한 시간이 지난 뒤 늦게 제어가 넘어와도(onNeedReload) 같은 안전 검사를 거쳐 재로드한다", async () => {
+      vi.useFakeTimers();
+      let safe = true;
+      const { handleUpdateControlling, PWA_UPDATE_TIMEOUT_MS } = await setupUpdate(() => safe);
       await click();
-      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
+      await act(async () => {
+        vi.advanceTimersByTime(PWA_UPDATE_TIMEOUT_MS + 1);
+      });
+      safe = false;
+      sw.container.controller = sw.target;
+      act(() => handleUpdateControlling());
+      expect(reload).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "새로고침" })).toBeInTheDocument();
+      safe = true;
+      await click("새로고침");
+      expect(reload).toHaveBeenCalledTimes(1);
     });
 
-    it("새 워커가 제어를 넘겨받으면(controllerchange) 완료로 본다", async () => {
-      installServiceWorker({});
-      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
-      let finish!: () => void;
-      setPwaUpdateHandler(() => new Promise<void>((resolve) => (finish = resolve)));
-      act(() => publishPwaStatus("update-ready"));
-
-      fireEvent.click(screen.getByRole("button", { name: UPDATE }));
-      act(() => worker!.listeners.get("controllerchange")!());
-      expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
-      await act(async () => finish());
-      expect(screen.queryByRole("button", { name: UPDATE })).not.toBeInTheDocument();
-    });
-
-    it("수동 적용도 자동 적용과 같은 안전 검사를 거친다: 저장하지 않은 입력이 있으면 적용하지 않고 안내한다", async () => {
-      const { publishPwaStatus, setPwaUpdateHandler } = await setup();
-      const apply = vi.fn().mockResolvedValue(undefined);
+    it("수동 적용은 저장하지 않은 작업이 있으면 요청을 보내지 않고 이유를 알린다. 자동 적용은 조용히 기다린다", async () => {
       let safe = false;
-      setPwaUpdateHandler(apply, () => safe);
-      act(() => publishPwaStatus("update-ready"));
+      const { apply, requestPwaUpdate } = await setupUpdate(() => safe);
+      await act(async () => {
+        await requestPwaUpdate({ source: "auto" });
+      });
+      expect(apply).not.toHaveBeenCalled();
+      expect(screen.queryByText(/남아 있어/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
 
       await click();
       expect(apply).not.toHaveBeenCalled();
       expect(screen.getByText(/저장하지 않은 입력이나 진행 중인 요청이 남아 있어/)).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: UPDATE })).toBeEnabled();
 
       safe = true;
       await click();
       expect(apply).toHaveBeenCalledTimes(1);
-      expect(screen.queryByText(/저장하지 않은 입력이나 진행 중인 요청이 남아 있어/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/남아 있어/)).not.toBeInTheDocument();
     });
 
     it("닫은 업데이트는 다시 마운트해도 되살아나지 않고, 새 업데이트 이벤트가 오면 다시 알린다", async () => {

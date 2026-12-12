@@ -1,11 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  coordinatePwaUpdate,
-  createPwaFormChangeTracker,
-  isPwaUpdateSafe,
-} from "./pwaUpdateCoordinator";
+import { createPwaFormChangeTracker, isPwaUpdateSafe } from "./pwaUpdateCoordinator";
 
 function ControlledForm() {
   const [title, setTitle] = useState("");
@@ -19,7 +15,7 @@ function ControlledForm() {
   );
 }
 
-describe("coordinatePwaUpdate", () => {
+describe("createPwaFormChangeTracker", () => {
   let disposeTracker: (() => void) | undefined;
 
   beforeEach(() => {
@@ -33,62 +29,40 @@ describe("coordinatePwaUpdate", () => {
     vi.useRealTimers();
   });
 
-  it("수정 중인 폼이 없으면 새 버전을 즉시 적용한다", () => {
+  it("손대지 않은 폼은 저장하지 않은 입력이 아니다", () => {
     const tracker = createPwaFormChangeTracker();
     disposeTracker = tracker.dispose;
-    const updateServiceWorker = vi.fn().mockResolvedValue(undefined);
-    const onBlocked = vi.fn();
-
-    coordinatePwaUpdate({
-      hasPendingMutation: () => false,
-      hasUnsavedFormChanges: tracker.hasUnsavedChanges,
-      onBlocked,
-      updateServiceWorker,
-    });
-
-    expect(updateServiceWorker).toHaveBeenCalledWith(true);
-    expect(onBlocked).not.toHaveBeenCalled();
+    render(<ControlledForm />);
+    fireEvent.focus(screen.getByRole("textbox", { name: "여행 제목" }));
+    expect(tracker.hasUnsavedChanges()).toBe(false);
   });
 
-  it("입력 중인 폼이 있으면 자동 업데이트를 멈추고 사용자에게 안내한다", () => {
+  it("값이 바뀐 폼은 저장하지 않은 입력이고, 처음 값으로 되돌리면 아니다", () => {
     const tracker = createPwaFormChangeTracker();
     disposeTracker = tracker.dispose;
     render(<ControlledForm />);
     const input = screen.getByRole("textbox", { name: "여행 제목" });
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "상하이 여행" } });
-    const updateServiceWorker = vi.fn().mockResolvedValue(undefined);
-    const onBlocked = vi.fn();
-
-    coordinatePwaUpdate({
-      hasPendingMutation: () => false,
-      hasUnsavedFormChanges: tracker.hasUnsavedChanges,
-      onBlocked,
-      updateServiceWorker,
-    });
-
-    expect(onBlocked).toHaveBeenCalledTimes(1);
-    expect(updateServiceWorker).not.toHaveBeenCalled();
+    expect(tracker.hasUnsavedChanges()).toBe(true);
+    fireEvent.change(input, { target: { value: "" } });
+    expect(tracker.hasUnsavedChanges()).toBe(false);
   });
 
-  it("서버 변경 요청이 진행 중이면 자동 업데이트를 멈춘다", () => {
-    const updateServiceWorker = vi.fn().mockResolvedValue(undefined);
-    const onBlocked = vi.fn();
-
-    coordinatePwaUpdate({
-      hasPendingMutation: () => true,
-      hasUnsavedFormChanges: () => false,
-      onBlocked,
-      updateServiceWorker,
-    });
-
-    expect(onBlocked).toHaveBeenCalledTimes(1);
-    expect(updateServiceWorker).not.toHaveBeenCalled();
+  it("문서에서 빠진 폼은 더 세지 않는다", () => {
+    const tracker = createPwaFormChangeTracker();
+    disposeTracker = tracker.dispose;
+    const { unmount } = render(<ControlledForm />);
+    const input = screen.getByRole("textbox", { name: "여행 제목" });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "상하이 여행" } });
+    unmount();
+    expect(tracker.hasUnsavedChanges()).toBe(false);
   });
 });
 
 describe("isPwaUpdateSafe", () => {
-  it("저장하지 않은 입력도 진행 중인 요청도 없을 때만 안전하다(자동·수동 적용이 공유)", () => {
+  it("저장하지 않은 입력도 진행 중인 요청도 없을 때만 안전하다(자동·수동 적용과 재로드가 공유)", () => {
     const check = (unsaved: boolean, pending: boolean) =>
       isPwaUpdateSafe({ hasUnsavedFormChanges: () => unsaved, hasPendingMutation: () => pending });
     expect(check(false, false)).toBe(true);

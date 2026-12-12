@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { SharedFlight } from "../../api/trips";
 import type { FlightDirection } from "../../shared/travelOptions";
+import { useTrackedFormModel } from "../../shared/unsavedWork";
 
 // 항공편 추가/수정 폼과 항공편 목록 편집 상태를 모아 관리한다.
 export function useFlightManageFormState() {
@@ -34,6 +35,33 @@ export function useFlightManageFormState() {
   const [editingFlightMemo, setEditingFlightMemo] = useState("");
   const [flightEditError, setFlightEditError] = useState("");
   const [flightEditSubmitting, setFlightEditSubmitting] = useState(false);
+  const createModel = useTrackedFormModel([
+    newFlightDirection,
+    newFlightLabel,
+    newFlightAirline,
+    newFlightNumber,
+    newFlightDepartureAirport,
+    newFlightArrivalAirport,
+    newFlightDepartureDate,
+    newFlightDepartureTime,
+    newFlightArrivalDate,
+    newFlightArrivalTime,
+    newFlightMemo,
+  ]);
+  const editModel = useTrackedFormModel([
+    editingFlightID,
+    editingFlightDirection,
+    editingFlightLabel,
+    editingFlightAirline,
+    editingFlightNumber,
+    editingFlightDepartureAirport,
+    editingFlightArrivalAirport,
+    editingFlightDepartureDate,
+    editingFlightDepartureTime,
+    editingFlightArrivalDate,
+    editingFlightArrivalTime,
+    editingFlightMemo,
+  ]);
 
   // 항공편 수정 폼을 닫을 때는 편집 대상과 입력값을 함께 비운다.
   function cancelFlightEdit() {
@@ -51,6 +79,7 @@ export function useFlightManageFormState() {
     setEditingFlightMemo("");
     setFlightEditError("");
     setFlightEditSubmitting(false);
+    editModel.markClean();
   }
 
   // 목록 카드의 수정 버튼을 누르면 현재 서버 항공편 값을 편집 폼 초기값으로 복사한다.
@@ -68,6 +97,7 @@ export function useFlightManageFormState() {
     setEditingFlightArrivalTime(flight.arrivalTime ?? "");
     setEditingFlightMemo(flight.memo ?? "");
     setFlightEditError("");
+    editModel.markClean();
   }
 
   // 선택 여행이 닫히면 항공편 입력값과 목록 편집 상태를 완전히 비운다.
@@ -88,6 +118,7 @@ export function useFlightManageFormState() {
     setFlightDeleteError("");
     setDeletingFlightID("");
     cancelFlightEdit();
+    createModel.markClean();
   }
 
   // 새 여행을 선택하면 출발/도착 날짜를 여행 시작일로 맞춰 바로 입력할 수 있게 한다.
@@ -108,6 +139,7 @@ export function useFlightManageFormState() {
     setFlightDeleteError("");
     setDeletingFlightID("");
     cancelFlightEdit();
+    createModel.markClean();
   }
 
   return {
@@ -174,5 +206,7 @@ export function useFlightManageFormState() {
     startFlightEdit,
     resetFlightManageForm,
     prepareFlightManageForm,
+    markFlightCreateSaved: createModel.markClean,
+    flightHasUnsavedChanges: createModel.isDirty || editModel.isDirty,
   };
 }
