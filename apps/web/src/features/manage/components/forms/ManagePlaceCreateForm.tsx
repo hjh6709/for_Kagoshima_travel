@@ -4,6 +4,7 @@ import { searchTripPlaces, type PlaceSearchResult } from "../../../../api/trips"
 import { placeCategoryOptions } from "../../../../shared/travelOptions";
 import type { PlaceCategory } from "../../../../types/travel";
 import type { TripManagePageProps } from "../../manageTypes";
+import { useUnsavedWork } from "../../../../shared/unsavedWork";
 
 type ManagePlaceCreateFormProps = Pick<
   TripManagePageProps,
@@ -82,6 +83,8 @@ export function ManagePlaceCreateForm({
 
   // 검색 상태 관리
   const [searchQuery, setSearchQuery] = useState("");
+  // 검색어는 폼 모델 밖의 로컬 입력이다. 입력해 둔 동안은 저장하지 않은 작업으로 본다(추가 성공 시 비워진다).
+  useUnsavedWork(searchQuery.trim() !== "");
   const [searchResults, setSearchResults] = useState<PlaceSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchErrorMsg, setSearchErrorMsg] = useState("");

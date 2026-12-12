@@ -219,7 +219,7 @@ export function ManageAuthSection({
         </ol>
       )}
 
-      <form className="auth-form" onSubmit={handleSubmitForm}>
+      <form className="auth-form" data-unsaved-fallback onSubmit={handleSubmitForm}>
         <div className="auth-field-label">
           <label htmlFor="manage-auth-email">이메일 주소</label>
           <div className="input-with-icon">

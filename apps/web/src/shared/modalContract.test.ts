@@ -16,4 +16,33 @@ describe("모달 계약", () => {
       .map(([path]) => path);
     expect(unregistered).toEqual([]);
   });
+
+
+  // 폼마다 저장하지 않은 작업의 소유자는 하나다(docs/design/PWA_UPDATE_SAFETY.md).
+  // 모델이 소유하는 폼은 아래 목록에, 모델이 없는 폼은 data-unsaved-fallback으로 HTML 추적기에 맡긴다. 둘 다이거나
+  // 둘 다 아니면 실패한다. 새 폼을 추가하면 어느 쪽인지 정해야 한다.
+  it("모든 폼은 dirty 소유자가 정확히 하나다", () => {
+    const modelOwned = new Set([
+      "TripCreateSection.tsx", // useTripCreateFormState
+      "TripBasicInfoForm.tsx", // useTripEditFormState
+      "ManageScheduleCreateForm.tsx", // useScheduleManageFormState
+      "ManageScheduleList.tsx",
+      "ManagePlaceCreateForm.tsx", // usePlaceManageFormState (+ 검색어 useUnsavedWork)
+      "ManagePlaceList.tsx",
+      "ManageFlightCreateForm.tsx", // useFlightManageFormState
+      "ManageFlightList.tsx",
+      "ManageChecklistSection.tsx", // useTripManageChecklistActions
+      "ChecklistSection.tsx", // useTripPageController
+    ]);
+    const formFiles = Object.entries(sources).filter(([path, source]) => !path.endsWith(".test.tsx") && /<form\b/.test(source));
+    const problems = formFiles.flatMap(([path, source]) => {
+      const name = path.split("/").pop()!;
+      const forms = source.match(/<form\b[^>]*>/gs) ?? [];
+      return forms
+        .map((tag) => ({ fallback: /data-unsaved-fallback/.test(tag), model: modelOwned.has(name) }))
+        .filter(({ fallback, model }) => fallback === model)
+        .map(() => path);
+    });
+    expect(problems).toEqual([]);
+  });
 });

@@ -173,6 +173,7 @@ export function PasswordSettingsSection({
         <div className="mypage-security-content">
           <form
             className="auth-form mypage-password-form"
+            data-unsaved-fallback
             onSubmit={handlePasswordChange}
           >
             <label className="auth-field-label">
@@ -373,6 +374,7 @@ export function AccountDeletionSection({
         <div className="mypage-security-content">
           <form
             className="auth-form mypage-password-form"
+            data-unsaved-fallback
             onSubmit={handleDeleteAccount}
           >
             <p className="mypage-delete-warning">

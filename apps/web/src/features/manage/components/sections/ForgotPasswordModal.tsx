@@ -144,7 +144,7 @@ export function ForgotPasswordModal({ onClose, onSuccessToast }: ForgotPasswordM
             </button>
           </div>
         ) : !tempPassword ? (
-          <form className="auth-form forgot-password-form" onSubmit={handleSubmit}>
+          <form className="auth-form forgot-password-form" data-unsaved-fallback onSubmit={handleSubmit}>
             <label className="auth-field-label">
               <span>계정 이메일</span>
               <div className="input-with-icon">

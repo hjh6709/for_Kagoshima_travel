@@ -22,6 +22,7 @@ type StatusNotice = {
   duration: number;
   actionLabel?: string;
   actionDisabled?: boolean;
+  dismissible?: boolean;
   onAction?: () => void;
 };
 
@@ -87,6 +88,8 @@ function createUpdateNotice(snapshot: PwaSnapshot): StatusNotice {
       },
       duration: 0,
       actionLabel: "새로고침",
+      // 새 버전이 이미 이 페이지를 제어한다. 닫으면 앱 안에서 안전한 재로드 경로를 잃으므로 닫기를 두지 않는다.
+      dismissible: false,
       onAction: reloadForPwaUpdate,
     };
   }
@@ -267,6 +270,7 @@ export function PwaStatusBanner() {
       duration={shown.duration}
       actionLabel={shown.actionLabel}
       actionDisabled={shown.actionDisabled}
+      dismissible={shown.dismissible}
       onAction={shown.onAction}
       onClose={close}
       placement="inline"

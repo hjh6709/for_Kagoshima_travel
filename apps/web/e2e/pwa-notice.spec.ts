@@ -789,3 +789,247 @@ test.describe("회귀: 로그인 히어로 부제 대비와 밝은 표면 텍스
     expect(duration).toBeLessThan(0.001);
   });
 });
+
+// 적용 요청(SKIP_WAITING)을 붙잡아 "적용 시도 중" 구간을 만든다. 업데이트 경로는 확정한 대상 워커에게
+// postMessage로 보내므로 그 호출만 지연한다. 다른 메시지는 그대로 보낸다.
+type HeldUpdate = Window & { heldUpdates?: number; releaseUpdate?: () => void };
+async function holdSkipWaiting(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as HeldUpdate;
+    const held: Array<() => void> = [];
+    w.heldUpdates = 0;
+    w.releaseUpdate = () => held.splice(0).forEach((send) => send());
+    const original = ServiceWorker.prototype.postMessage;
+    ServiceWorker.prototype.postMessage = function (message: unknown, transfer?: unknown) {
+      const send = () => original.call(this, message, transfer as StructuredSerializeOptions);
+      if ((message as { type?: string } | null)?.type === "SKIP_WAITING") {
+        w.heldUpdates = (w.heldUpdates ?? 0) + 1;
+        held.push(send);
+      } else send();
+    };
+  });
+}
+
+async function startHeldActivation(page: Page) {
+  harness.setWorkerRevision(1);
+  await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+  await expect.poll(() => page.evaluate(() => (window as HeldUpdate).heldUpdates), { message: "깨끗한 문서의 자동 적용이 대상에게 요청을 보냈다" }).toBe(1);
+}
+
+async function releaseHeldActivation(page: Page) {
+  await page.evaluate(() => (window as HeldUpdate).releaseUpdate?.());
+  // 대상이 활성화되어 이 문서를 제어할 때까지(또는 재로드될 때까지) 기다린다.
+  await expect
+    .poll(async () => {
+      try {
+        return await page.evaluate(async () => !(await navigator.serviceWorker.ready).waiting);
+      } catch {
+        return true;
+      }
+    }, { timeout: 8000 })
+    .toBe(true);
+  await page.waitForTimeout(800);
+}
+
+async function pickDraftRange(page: Page, { withoutTriggerFocus = false } = {}) {
+  const trigger = page.locator(".date-range-trigger");
+  if (withoutTriggerFocus) {
+    // iOS Safari처럼 버튼이 포인터 포커스를 받지 않는 조건. 포커스 이벤트에 기대지 않는다.
+    await trigger.evaluate((element) => element.addEventListener("mousedown", (event) => event.preventDefault(), { once: true }));
+  }
+  await trigger.click();
+  const sheet = page.getByRole("dialog", { name: "여행 날짜 선택" });
+  await sheet.locator(".date-range-calendar-cell:not(.empty)").nth(14).click();
+  await sheet.locator(".date-range-calendar-cell:not(.empty)").nth(16).click();
+  await expect(sheet.locator(".date-range-calendar-actions .primary-button")).toBeEnabled();
+  await expect(trigger, "아직 확정하지 않은 범위는 부모 폼에 없다").toHaveText("여행 날짜를 선택하세요");
+  return sheet;
+}
+
+const RELOAD_ACTION = "새로고침";
+const OWNER_TRIP = {
+  id: "fixture-trip",
+  title: "합성 소유 여행",
+  startDate: "2026-12-10",
+  endDate: "2026-12-12",
+  travelers: [],
+  destinationCountry: "JP",
+};
+
+/** 소유 여행 상세(빈 일정·장소·항공·준비물)와 일정 추가 성공 응답을 합성 API로 준다. */
+async function routeOwnerTrip(page: Page) {
+  // 일정이 이미 하나 있어야 저장 뒤에도 같은 추가 폼이 남는다(첫 일정이면 편집 안내 화면으로 바뀐다).
+  const created: unknown[] = [
+    { id: "fixture-existing", date: "2026-12-10", time: "09:00", type: "sightseeing", title: "기존 합성 일정" },
+  ];
+  await page.route(/\/api\/trips(\/.*)?$/, async (route) => {
+    const request = route.request();
+    if (request.method() === "OPTIONS") return route.fallback();
+    const path = new URL(request.url()).pathname;
+    const reply = (status: number, body: unknown) =>
+      route.fulfill({
+        status,
+        headers: { "access-control-allow-origin": harness.origin, "access-control-allow-credentials": "true", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    if (path === "/api/trips" && request.method() === "GET") return reply(200, [OWNER_TRIP]);
+    if (path === "/api/trips/fixture-trip/schedules" && request.method() === "POST") {
+      // 실제 네트워크처럼 응답 전 짧은 지연을 둔다(제출 시점과 성공 시점의 값이 다르다).
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const schedule = { id: `fixture-created-${created.length}`, ...(request.postDataJSON() as object) };
+      created.push(schedule);
+      return reply(201, schedule);
+    }
+    if (path === "/api/trips/fixture-trip/schedules" && request.method() === "GET") return reply(200, created);
+    if (/^\/api\/trips\/fixture-trip\/(places|flights|checklists)$/.test(path)) return reply(200, []);
+    if (path === "/api/trips/fixture-trip") return reply(200, OWNER_TRIP);
+    return route.fallback();
+  });
+  return created;
+}
+
+test.describe("업데이트 안전 (D1–D4): 확정 전 입력·대상 워커·dirty 소유·재로드 복구", () => {
+  test.beforeEach(({}, testInfo) => {
+    test.skip(!FULL_SUITE_PROJECTS.has(testInfo.project.name), "대표 뷰포트에서만 실행");
+  });
+
+  test("D1: 적용 중 포인터 포커스 없이 연 날짜 시트의 미확정 범위는 대상이 제어해도 재로드로 잃지 않는다", async ({ page, context }) => {
+    await holdSkipWaiting(page);
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    await startHeldActivation(page);
+    const sheet = await pickDraftRange(page, { withoutTriggerFocus: true });
+    await releaseHeldActivation(page);
+    expect(loads.loads, "문서가 다시 로드되지 않았다").toBe(0);
+    await expect(sheet, "미확정 범위가 열린 채 남는다").toBeVisible();
+    await expect(sheet.locator(".date-range-calendar-actions .primary-button")).toBeEnabled();
+    await expect(page.getByText(BLOCKED_TEXT)).toHaveCount(0); // 시트가 덮는 동안 배경 알림은 억제된다
+
+    // 확정하면 보호가 부모 모델로 넘어간다: 시트가 닫혀도 재로드 버튼은 막힌다.
+    await sheet.locator(".date-range-calendar-actions .primary-button").click();
+    await expect(page.locator(".date-range-trigger")).not.toHaveText("여행 날짜를 선택하세요");
+    const reload = page.getByRole("button", { name: RELOAD_ACTION, exact: true });
+    await expect(reload).toBeVisible();
+    await mouseClick(page, reload);
+    await expect(page.getByText(BLOCKED_TEXT)).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(loads.loads).toBe(0);
+  });
+
+  test("D1: 적용 중 연 날짜 시트를 취소하면 남는 작업이 없어 보호가 풀리고, 새로고침이 한 번 재로드한다", async ({ page, context }) => {
+    await holdSkipWaiting(page);
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    await startHeldActivation(page);
+    const sheet = await pickDraftRange(page);
+    await releaseHeldActivation(page);
+    expect(loads.loads).toBe(0);
+    await closeSheet(sheet);
+    await expect(page.locator(".date-range-trigger")).toHaveText("여행 날짜를 선택하세요");
+    const reload = page.getByRole("button", { name: RELOAD_ACTION, exact: true });
+    await mouseClick(page, reload);
+    await expect.poll(() => loads.loads, { timeout: 8000 }).toBe(1);
+    await page.waitForLoadState("load");
+    await page.waitForTimeout(800);
+    expect(loads.loads, "재로드는 한 번만").toBe(1);
+  });
+
+  test("D1·D4: 적용 중 쓴 텍스트는 보존되고, 새로고침 안내는 닫을 수 없으며 되돌린 뒤 한 번만 재로드한다", async ({ page, context }) => {
+    await holdSkipWaiting(page);
+    await openControlledManage(page, context);
+    const loads = countDocumentLoads(page);
+    await startHeldActivation(page);
+    const title = page.getByPlaceholder("예: 상하이 가족 여행");
+    await title.fill("업데이트 중 작성한 합성 제목");
+    await releaseHeldActivation(page);
+    const reload = page.getByRole("button", { name: RELOAD_ACTION, exact: true });
+    await expect(reload).toBeVisible();
+    await expect(title).toHaveValue("업데이트 중 작성한 합성 제목");
+    expect(loads.loads).toBe(0);
+    await expect(page.getByRole("button", { name: "알림 닫기" }), "이미 활성화된 업데이트의 재로드 경로는 닫히지 않는다").toHaveCount(0);
+
+    await mouseClick(page, reload);
+    await expect(page.getByText(BLOCKED_TEXT)).toBeVisible();
+    expect(loads.loads).toBe(0);
+    await title.fill("");
+    await expect(reload).toBeVisible();
+    await mouseClick(page, reload);
+    await expect.poll(() => loads.loads, { timeout: 8000 }).toBe(1);
+    await page.waitForLoadState("load");
+    await page.waitForTimeout(800);
+    expect(loads.loads).toBe(1);
+  });
+
+  test("D2: 다른 탭이 활성화하면 깨끗한 탭은 한 번 재로드하고 저장하지 않은 탭은 재로드하지 않고 새로고침 경로를 남긴다", async ({ page, context }) => {
+    await openControlledManage(page, context);
+    const clean = await context.newPage();
+    await clean.goto(`${harness.origin}/manage`);
+    await clean.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const idle = await context.newPage();
+    await idle.goto(`${harness.origin}/manage`);
+    await idle.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const title = page.getByPlaceholder("예: 상하이 가족 여행");
+    await title.fill("다른 탭 합성 미저장 제목");
+    const dirtyLoads = countDocumentLoads(page);
+    const cleanLoads = countDocumentLoads(clean);
+    const idleLoads = countDocumentLoads(idle);
+    const old = await page.evaluateHandle(() => navigator.serviceWorker.controller);
+    harness.setWorkerRevision(1);
+    await clean.evaluate(async () => (await navigator.serviceWorker.ready).update());
+    await expect.poll(() => page.evaluate((previous) => previous !== navigator.serviceWorker.controller, old), { timeout: 8000 }).toBe(true);
+    await page.waitForTimeout(1200);
+    expect(dirtyLoads.loads, "저장하지 않은 탭").toBe(0);
+    expect(cleanLoads.loads, "업데이트를 받은 깨끗한 탭").toBe(1);
+    expect(idleLoads.loads, "깨끗한 다른 탭").toBe(1);
+    await expect(title).toHaveValue("다른 탭 합성 미저장 제목");
+    await expect(page.getByRole("button", { name: RELOAD_ACTION, exact: true })).toBeVisible();
+  });
+
+  test("D3: 값이 남는 실제 일정 저장 뒤에는 이전 스냅샷이 업데이트를 막지 않고 자동 적용이 한 번 재로드한다", async ({ page, context }) => {
+    await isolateContext(context, harness, { signedIn: true });
+    const created = await routeOwnerTrip(page);
+    await page.goto(`${harness.origin}/manage/trips/fixture-trip/edit/schedules`);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await page.reload();
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const form = page.locator("#schedule-create-form");
+    await expect(form).toBeVisible();
+    const type = form.getByLabel("유형");
+    const keptType = await type.locator("option").nth(1).getAttribute("value");
+    // 사용자는 유형 선택을 눌러(포커스) 바꾼다. 처음 값에서 바뀐 유형은 저장 뒤에도 남는다.
+    await type.focus();
+    await type.selectOption(keptType!);
+    await form.getByLabel("시간").fill("13:00");
+    await form.getByLabel("일정 제목").fill("합성 저장 일정");
+    await form.getByRole("button", { name: "일정 추가" }).click();
+    await expect.poll(() => created.length).toBe(2);
+    await expect(form, "저장 뒤에도 같은 폼이 남는다").toBeVisible();
+    await expect(form.getByLabel("일정 제목"), "저장 뒤 제목은 비워진다").toHaveValue("");
+    await expect(type, "저장 뒤 유형은 남는다").toHaveValue(keptType!);
+
+    const loads = countDocumentLoads(page);
+    harness.setWorkerRevision(1);
+    await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+    await expect.poll(() => loads.loads, { timeout: 8000, message: "깨끗한 저장 상태의 자동 적용" }).toBe(1);
+    await page.waitForLoadState("load");
+    await page.waitForTimeout(800);
+    expect(loads.loads).toBe(1);
+  });
+
+  test("D3: 저장하지 않은 일정 입력은 같은 폼에서 여전히 업데이트를 막는다", async ({ page, context }) => {
+    await isolateContext(context, harness, { signedIn: true });
+    await routeOwnerTrip(page);
+    await page.goto(`${harness.origin}/manage/trips/fixture-trip/edit/schedules`);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await page.reload();
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const form = page.locator("#schedule-create-form");
+    await form.getByLabel("일정 제목").fill("저장 안 한 합성 일정");
+    const loads = countDocumentLoads(page);
+    await publishWaitingWorker(page);
+    await page.waitForTimeout(1200);
+    expect(loads.loads).toBe(0);
+    expect(await hasWaitingWorker(page)).toBe(true);
+    await expect(form.getByLabel("일정 제목")).toHaveValue("저장 안 한 합성 일정");
+  });
+});

@@ -36,7 +36,8 @@ export function createPwaFormChangeTracker(root: Document = document) {
   const captureInitialSnapshot = (event: FocusEvent) => {
     const control = event.target;
     if (!(control instanceof Element)) return;
-    const form = control.closest("form");
+    // 모델이 dirty를 소유하는 폼은 추적하지 않는다. 모델이 없는 폼만 data-unsaved-fallback으로 표시해 맡긴다.
+    const form = control.closest<HTMLFormElement>("form[data-unsaved-fallback]");
     if (form && !initialSnapshots.has(form)) {
       initialSnapshots.set(form, snapshotForm(form));
     }
@@ -44,7 +45,7 @@ export function createPwaFormChangeTracker(root: Document = document) {
 
   const refreshAfterReset = (event: Event) => {
     const form = event.target;
-    if (!(form instanceof HTMLFormElement)) return;
+    if (!(form instanceof HTMLFormElement) || !form.hasAttribute("data-unsaved-fallback")) return;
     window.setTimeout(() => initialSnapshots.set(form, snapshotForm(form)), 0);
   };
 

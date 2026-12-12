@@ -425,7 +425,8 @@ describe("PwaStatusBanner", () => {
       const { apply, requestPwaUpdate, PwaStatusBanner } = await setupUpdate();
       await click();
       expect(apply).toHaveBeenCalledTimes(1);
-      expect(apply).toHaveBeenCalledWith(true);
+      // 요청은 조회 시점에 확정한 대상 워커에게만 간다.
+      expect(apply).toHaveBeenCalledWith(sw.target);
       expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
       expect(screen.getByText("새 버전을 적용하는 중입니다.")).toBeInTheDocument();
 
@@ -484,14 +485,70 @@ describe("PwaStatusBanner", () => {
       expect(apply).toHaveBeenCalledTimes(2);
     });
 
-    it("C3: 대상이 아닌 워커가 제어해도 활성화가 아니다", async () => {
+    it("D2: 시도 중 대상이 아닌 워커가 제어하면 로컬 완료가 아니다. 자동 재로드 없이 새로고침 경로만 남고, 늦게 온 대상 활성화도 재로드하지 않는다", async () => {
       vi.useFakeTimers();
       await setupUpdate();
       await click();
       sw.takeControl(worker("activated"));
       await flush();
       expect(reload).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "새로고침" })).toBeInTheDocument();
+      sw.takeControl();
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+      await click("새로고침");
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("D2: 조회 전에 대기 워커가 바뀌었으면 조회 시점의 워커가 대상이고, 그 워커가 제어할 때만 완료한다", async () => {
+      const replacement = worker("installed");
+      const { apply } = await setupUpdate();
+      sw.container.getRegistration = async () => ({ waiting: replacement, active: sw.previous }) as unknown;
+      await click();
+      expect(apply).toHaveBeenCalledWith(replacement);
+      sw.takeControl(sw.target);
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+      sw.takeControl(replacement);
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it("D2: 시도가 없을 때 다른 탭이 활성화하면 안전할 때만 한 번 재로드하고, 아니면 새로고침 경로를 남긴다", async () => {
+      let safe = false;
+      await setupUpdate(() => safe);
+      sw.takeControl();
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+      expect(screen.getByText(/새로고침하지 않았습니다/)).toBeInTheDocument();
+      safe = true;
+      await click("새로고침");
+      await click("새로고침");
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("D2: 다른 탭이 활성화하고 이 탭이 깨끗하면 한 번 재로드한다", async () => {
+      await setupUpdate();
+      sw.takeControl();
+      await flush();
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("D4: 새 버전이 이미 제어 중인 새로고침 안내는 닫을 수 없어 안전한 재로드 경로가 남는다", async () => {
+      let safe = true;
+      const { PwaStatusBanner } = await setupUpdate(() => safe);
+      await click();
+      safe = false;
+      sw.takeControl();
+      await flush();
+      expect(screen.getByRole("button", { name: "새로고침" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "알림 닫기" })).not.toBeInTheDocument();
+      cleanup();
+      render(<PwaStatusBanner />);
+      await flush();
+      safe = true;
+      await click("새로고침");
+      expect(reload).toHaveBeenCalledTimes(1);
     });
 
     it("C3: 대기 워커가 없고 기존 워커가 그대로면 완료가 아니라 실패다", async () => {
@@ -524,12 +581,15 @@ describe("PwaStatusBanner", () => {
       });
       expect(screen.getByText(/업데이트를 적용하지 못했습니다/)).toBeInTheDocument();
 
+      // 멈춘 조회는 대상을 확정하지 못했으므로 아무것도 보내지 않았다.
+      expect(apply).not.toHaveBeenCalled();
       stalled.restore();
       await click();
-      expect(apply).toHaveBeenCalledTimes(2);
+      expect(apply).toHaveBeenCalledTimes(1);
       expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
       stalled.releaseAll();
       await flush();
+      expect(apply).toHaveBeenCalledTimes(1);
       expect(screen.getByRole("button", { name: UPDATE })).toBeDisabled();
       expect(screen.queryByText(/업데이트를 적용하지 못했습니다/)).not.toBeInTheDocument();
       sw.takeControl();

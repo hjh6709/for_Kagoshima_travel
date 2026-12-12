@@ -6,7 +6,7 @@ import { createPwaFormChangeTracker, isPwaUpdateSafe } from "./pwaUpdateCoordina
 function ControlledForm() {
   const [title, setTitle] = useState("");
   return (
-    <form>
+    <form data-unsaved-fallback>
       <label>
         여행 제목
         <input value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -46,6 +46,27 @@ describe("createPwaFormChangeTracker", () => {
     fireEvent.change(input, { target: { value: "상하이 여행" } });
     expect(tracker.hasUnsavedChanges()).toBe(true);
     fireEvent.change(input, { target: { value: "" } });
+    expect(tracker.hasUnsavedChanges()).toBe(false);
+  });
+
+  it("모델이 dirty를 소유하는 폼(data-unsaved-fallback 없음)은 추적하지 않는다", () => {
+    const tracker = createPwaFormChangeTracker();
+    disposeTracker = tracker.dispose;
+    function ModelForm() {
+      const [title, setTitle] = useState("");
+      return (
+        <form>
+          <label>
+            일정 제목
+            <input value={title} onChange={(event) => setTitle(event.target.value)} />
+          </label>
+        </form>
+      );
+    }
+    render(<ModelForm />);
+    const input = screen.getByRole("textbox", { name: "일정 제목" });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "저장 뒤 남는 값" } });
     expect(tracker.hasUnsavedChanges()).toBe(false);
   });
 

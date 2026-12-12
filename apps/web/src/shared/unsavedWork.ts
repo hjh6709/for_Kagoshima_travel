@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 
 /**
  * 저장하지 않은 사용자 작업의 단일 기준.
@@ -22,8 +22,10 @@ export function hasUnsavedWork() {
 }
 
 /** 마운트되어 있고 dirty인 동안에만 저장하지 않은 작업으로 등록한다. */
+// 레이아웃 효과로 등록·해제한다. 확정 전 초안(대화상자)이 닫히고 부모 모델이 dirty가 되는 같은 커밋 안에서
+// 보호가 끊기는 틈이 없게 한다.
 export function useUnsavedWork(isDirty: boolean) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isDirty) return;
     const token = Symbol("unsaved-work");
     owners.add(token);

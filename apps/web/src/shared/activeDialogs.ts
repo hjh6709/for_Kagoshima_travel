@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useSyncExternalStore, type RefObject } from "react";
+import { createContext, useContext, useLayoutEffect, useSyncExternalStore, type RefObject } from "react";
 
 /**
  * "지금 활성화된 모달"의 단일 정의.
@@ -54,7 +54,8 @@ export function useActiveDialog(dialogRef: RefObject<HTMLElement | null>, isOpen
   const surfaceActive = useContext(DialogSurfaceContext);
   const active = isOpen && surfaceActive;
 
-  useEffect(() => {
+  // 레이아웃 효과: 열린 커밋 안에서 등록해, 업데이트 재로드 검사가 열린 대화상자를 놓치는 틈을 없앤다.
+  useLayoutEffect(() => {
     const element = dialogRef.current;
     if (!active || !element) return;
     return registerActiveDialog(element);

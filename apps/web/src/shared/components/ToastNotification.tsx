@@ -17,6 +17,8 @@ type ToastNotificationProps = {
   actionLabel?: string;
   onAction?: () => void;
   actionDisabled?: boolean;
+  /** false이면 닫기 버튼을 두지 않는다(사라지면 안전한 다음 행동을 잃는 상태 안내용). */
+  dismissible?: boolean;
   /**
    * top: 화면 위에 떠서 일시적으로 알린다(사용자 동작의 결과).
    * inline: 화면 배치 안에 자리를 차지하는 줄. 아래 조작 영역을 가리지 않는다(앱 상태 안내).
@@ -38,6 +40,7 @@ export function ToastNotification({
   actionLabel,
   onAction,
   actionDisabled = false,
+  dismissible = true,
   placement = "top",
 }: ToastNotificationProps) {
   useEffect(() => {
@@ -68,9 +71,11 @@ export function ToastNotification({
             </button>
           )}
         </div>
-        <button type="button" className="toast-close" onClick={onClose} aria-label="알림 닫기">
-          <X size={20} aria-hidden="true" />
-        </button>
+        {dismissible && (
+          <button type="button" className="toast-close" onClick={onClose} aria-label="알림 닫기">
+            <X size={20} aria-hidden="true" />
+          </button>
+        )}
       </div>
     </div>
   );
